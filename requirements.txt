@@ -1,0 +1,19 @@
+# Core dependencies
+httpx>=0.27.0
+PySide6>=6.7.0
+Pillow>=10.3.0
+mss>=9.0.1
+pyautogui>=0.9.54
+pyperclip>=1.9.0
+psutil>=5.9.8
+pywin32>=306; sys_platform == "win32"
+uiautomation>=2.0.20; sys_platform == "win32"
+
+# Local voice (optional - install to enable Whisper STT & SAPI TTS)
+faster-whisper>=1.0.3
+sounddevice>=0.4.7
+numpy>=1.26.0
+pyttsx3>=2.90
+
+# Dev / testing
+pytest>=8.2.0
