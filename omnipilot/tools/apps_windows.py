@@ -97,39 +97,45 @@ def _match_window(title_query: str) -> dict[str, Any] | None:
 
 
 def _force_foreground(hwnd: int) -> None:
-    """Reliably bring a window to the foreground even when called from a background thread."""
+    """Safely bring a window to the foreground without AttachThreadInput deadlocks.
+
+    AttachThreadInput can deadlock our worker thread and the Qt UI thread (or a busy target app)
+    whenever the user clicks or holds mouse capture. Using ShowWindowAsync + AllowSetForegroundWindow
+    + ALT-tap fallback avoids cross-thread input queue deadlocks completely.
+    """
     import win32con
     import win32gui
-    import win32process
 
     user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    if not hwnd or not win32gui.IsWindow(hwnd):
+        return
 
     if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.ShowWindowAsync(hwnd, win32con.SW_RESTORE)
     else:
-        win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        win32gui.ShowWindowAsync(hwnd, win32con.SW_SHOW)
 
     fg_hwnd = win32gui.GetForegroundWindow()
     if fg_hwnd == hwnd:
         return
 
-    cur_tid = kernel32.GetCurrentThreadId()
-    fg_tid = win32process.GetWindowThreadProcessId(fg_hwnd)[0] if fg_hwnd else 0
-    attached = False
-    if fg_tid and fg_tid != cur_tid:
-        attached = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+    try:
+        user32.AllowSetForegroundWindow(0xFFFFFFFF)  # ASFW_ANY
+    except Exception:
+        pass
+
     try:
         win32gui.BringWindowToTop(hwnd)
         win32gui.SetForegroundWindow(hwnd)
     except Exception:
-        # Windows fallback: tap ALT key to unlock SetForegroundWindow for this thread.
-        user32.keybd_event(0x12, 0, 0, 0)
-        user32.keybd_event(0x12, 0, 2, 0)
-        win32gui.SetForegroundWindow(hwnd)
-    finally:
-        if attached:
-            user32.AttachThreadInput(fg_tid, cur_tid, False)
+        # Windows fallback: tap ALT key briefly to unlock SetForegroundWindow without AttachThreadInput.
+        try:
+            user32.keybd_event(0x12, 0, 0, 0)
+            time.sleep(0.01)
+            user32.keybd_event(0x12, 0, 2, 0)
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
 
 
 def launch_app(app_name: str, args: str = "") -> ToolResult:
@@ -297,8 +303,145 @@ def ui_list_elements(window_title: str = "", max_depth: int = 10, max_items: int
         return ToolResult(ok=False, error=f"UI inspection failed: {exc}")
 
 
+def _try_uia_background_invoke(ctrl: Any) -> str | None:
+    """Try invoking a UIA control in the background without moving the mouse or stealing focus."""
+    for pattern_name, method_name, label in (
+        ("GetInvokePattern", "Invoke", "InvokePattern"),
+        ("GetTogglePattern", "Toggle", "TogglePattern"),
+        ("GetSelectionItemPattern", "Select", "SelectionItemPattern"),
+        ("GetExpandCollapsePattern", "Expand", "ExpandCollapsePattern"),
+        ("GetLegacyIAccessiblePattern", "DoDefaultAction", "LegacyIAccessible"),
+    ):
+        try:
+            getter = getattr(ctrl, pattern_name, None)
+            if getter is None:
+                continue
+            pat = getter()
+            if pat is not None:
+                getattr(pat, method_name)()
+                return label
+        except Exception:
+            continue
+    return None
+
+
+def ui_invoke_element(name: str, window_title: str = "") -> ToolResult:
+    """Invoke a UI control in the background via UI Automation (no mouse movement, no focus steal)."""
+    if sys.platform != "win32":
+        return ToolResult(ok=False, error="UI Automation is Windows-only.")
+    try:
+        import uiautomation as auto
+    except ImportError:
+        return ToolResult(ok=False, error="uiautomation is not installed.")
+
+    try:
+        root = auto.GetForegroundControl()
+        if window_title:
+            target_win = auto.WindowControl(searchDepth=2, SubName=window_title)
+            if target_win.Exists(maxSearchSeconds=1.5):
+                root = target_win
+            else:
+                return ToolResult(ok=False, error=f"Window '{window_title}' not found.")
+
+        ctrl = root.Control(searchDepth=10, SubName=name)
+        if not ctrl.Exists(maxSearchSeconds=1.5):
+            return ToolResult(ok=False, error=f"Element '{name}' not found in '{root.Name}'.")
+
+        via = _try_uia_background_invoke(ctrl)
+        if via:
+            return ToolResult(ok=True, data=f"Invoked '{ctrl.Name}' in background via {via}.")
+        return ToolResult(
+            ok=False,
+            error=f"'{ctrl.Name}' does not expose a background invoke pattern; try ui_click_element or bg_click.",
+        )
+    except Exception as exc:
+        return ToolResult(ok=False, error=f"Background invoke failed for '{name}': {exc}")
+
+
+def bg_click(x: int, y: int, window_title: str, button: str = "left") -> ToolResult:
+    """Send a background mouse click via Win32 PostMessage directly to a window (no cursor movement)."""
+    if sys.platform != "win32":
+        return ToolResult(ok=False, error="bg_click is currently Windows-only.")
+    match = _match_window(window_title)
+    if not match:
+        return ToolResult(ok=False, error=f"No visible window matching '{window_title}'.")
+    hwnd = match["hwnd"]
+    try:
+        import win32api
+        import win32con
+        import win32gui
+
+        if not win32gui.IsWindow(hwnd):
+            return ToolResult(ok=False, error=f"Window '{window_title}' is no longer valid.")
+        # Coordinates are relative to the target window's client area.
+        lparam = win32api.MAKELONG(int(x), int(y))
+        if button.lower() == "right":
+            win32gui.PostMessage(hwnd, win32con.WM_RBUTTONDOWN, win32con.MK_RBUTTON, lparam)
+            time.sleep(0.02)
+            win32gui.PostMessage(hwnd, win32con.WM_RBUTTONUP, 0, lparam)
+        else:
+            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONDOWN, win32con.MK_LBUTTON, lparam)
+            time.sleep(0.02)
+            win32gui.PostMessage(hwnd, win32con.WM_LBUTTONUP, 0, lparam)
+        return ToolResult(ok=True, data=f"Sent background {button} click to '{match['title']}' at ({x}, {y}).")
+    except Exception as exc:
+        return ToolResult(ok=False, error=f"bg_click failed: {exc}")
+
+
+def bg_send_text(text: str, window_title: str, press_enter: bool = False) -> ToolResult:
+    """Send text to a window in the background via Win32 WM_CHAR (does not move cursor or steal focus)."""
+    if sys.platform != "win32":
+        return ToolResult(ok=False, error="bg_send_text is currently Windows-only.")
+    match = _match_window(window_title)
+    if not match:
+        return ToolResult(ok=False, error=f"No visible window matching '{window_title}'.")
+    hwnd = match["hwnd"]
+    try:
+        import win32con
+        import win32gui
+
+        if not win32gui.IsWindow(hwnd):
+            return ToolResult(ok=False, error=f"Window '{window_title}' is no longer valid.")
+
+        # Target a child Edit/RichEdit control directly if present (e.g. Notepad).
+        target_hwnd = hwnd
+        edit_children: list[int] = []
+
+        def _enum_child(ch: int, _extra: Any) -> bool:
+            try:
+                cls = (win32gui.GetClassName(ch) or "").lower()
+                if any(k in cls for k in ("edit", "richedit", "scintilla")):
+                    edit_children.append(ch)
+            except Exception:
+                pass
+            return True
+
+        try:
+            win32gui.EnumChildWindows(hwnd, _enum_child, None)
+        except Exception:
+            pass
+        if edit_children:
+            target_hwnd = edit_children[0]
+
+        for ch in text:
+            if ch == "\n":
+                win32gui.PostMessage(target_hwnd, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+                win32gui.PostMessage(target_hwnd, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+            else:
+                win32gui.PostMessage(target_hwnd, win32con.WM_CHAR, ord(ch), 0)
+        if press_enter:
+            win32gui.PostMessage(target_hwnd, win32con.WM_KEYDOWN, win32con.VK_RETURN, 0)
+            win32gui.PostMessage(target_hwnd, win32con.WM_KEYUP, win32con.VK_RETURN, 0)
+        return ToolResult(
+            ok=True,
+            data=f"Sent {len(text)} chars in background to '{match['title']}'" + (" + Enter." if press_enter else "."),
+        )
+    except Exception as exc:
+        return ToolResult(ok=False, error=f"bg_send_text failed: {exc}")
+
+
 def ui_click_element(name: str, window_title: str = "") -> ToolResult:
-    """Find and click a UI element by its accessible name using Windows UI Automation."""
+    """Find and click a UI element by its accessible name (tries background invoke first)."""
     if sys.platform != "win32":
         return ToolResult(ok=False, error="UI Automation is Windows-only.")
     try:
@@ -316,6 +459,9 @@ def ui_click_element(name: str, window_title: str = "") -> ToolResult:
         ctrl = root.Control(searchDepth=10, SubName=name)
         if not ctrl.Exists(maxSearchSeconds=1.5):
             return ToolResult(ok=False, error=f"Element '{name}' not found in '{root.Name}'.")
+        via = _try_uia_background_invoke(ctrl)
+        if via:
+            return ToolResult(ok=True, data=f"Activated '{ctrl.Name}' ({ctrl.ControlTypeName}) without moving mouse via {via}.")
         ctrl.Click(simulateMove=False)
         return ToolResult(ok=True, data=f"Clicked '{ctrl.Name}' ({ctrl.ControlTypeName}).")
     except Exception as exc:
@@ -502,8 +648,71 @@ def register_app_tools(registry: ToolRegistry) -> None:
     )
     registry.register(
         ToolSpec(
+            name="ui_invoke_element",
+            description=(
+                "Invoke a button, menu item, tab, or checkbox in the BACKGROUND using Windows UI Automation "
+                "patterns — does NOT move the mouse cursor or steal window focus."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Visible text/name of the control."},
+                    "window_title": {"type": "string", "default": ""},
+                },
+                "required": ["name"],
+            },
+            handler=ui_invoke_element,
+            risk=RiskLevel.LOW,
+            category="uia",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="bg_click",
+            description=(
+                "Send a mouse click in the BACKGROUND via Win32 PostMessage using coordinates relative to the "
+                "window's client area — does NOT move the user's real cursor or steal focus."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                    "window_title": {"type": "string"},
+                    "button": {"type": "string", "enum": ["left", "right"], "default": "left"},
+                },
+                "required": ["x", "y", "window_title"],
+            },
+            handler=bg_click,
+            risk=RiskLevel.MEDIUM,
+            category="background",
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="bg_send_text",
+            description=(
+                "Send text to a window in the BACKGROUND via Win32 WM_CHAR (auto-targets child Edit/RichEdit "
+                "controls like Notepad) — does NOT move the mouse or steal focus."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "window_title": {"type": "string"},
+                    "press_enter": {"type": "boolean", "default": False},
+                },
+                "required": ["text", "window_title"],
+            },
+            handler=bg_send_text,
+            risk=RiskLevel.MEDIUM,
+            category="background",
+        )
+    )
+    registry.register(
+        ToolSpec(
             name="ui_click_element",
-            description="Click a button, menu item, or control by its accessible name via Windows UI Automation.",
+            description="Click a button, menu item, or control by its accessible name (uses background UIA invoke when supported).",
             parameters={
                 "type": "object",
                 "properties": {

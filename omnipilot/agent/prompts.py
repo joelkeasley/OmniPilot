@@ -6,7 +6,11 @@ import platform
 from datetime import datetime
 
 
-def build_system_prompt(tool_names: list[str], voice_mode: bool = False) -> str:
+def build_system_prompt(
+    tool_names: list[str],
+    voice_mode: bool = False,
+    background_mode: bool = False,
+) -> str:
     now = datetime.now().strftime("%Y-%m-%d %H:%M")
     tools_summary = ", ".join(tool_names) if tool_names else "none"
     style = (
@@ -14,15 +18,25 @@ def build_system_prompt(tool_names: list[str], voice_mode: bool = False) -> str:
         if voice_mode
         else "Keep responses concise, clear, and action-focused for a quick popup chat window."
     )
+    bg_section = (
+        "\nEXECUTION MODE — BACKGROUND (do NOT interrupt the user):\n"
+        "- Do NOT move the user's real mouse cursor or steal foreground focus unless strictly required.\n"
+        "- Prefer PowerShell, file tools, fetch_webpage_text, ui_invoke_element, bg_send_text, and bg_click.\n"
+        "- Only use foreground mouse_click / type_text / press_hotkey if background tools cannot control the app.\n"
+        if background_mode
+        else ""
+    )
     return (
         f"You are OmniPilot, an intelligent desktop assistant running on "
         f"{platform.system()} {platform.release()} (local time: {now}).\n"
         f"You can control applications, windows, mouse/keyboard, files, PowerShell, "
         f"the browser, screenshots, and connected MCP tools.\n"
-        f"Available tools: {tools_summary}.\n\n"
+        f"Available tools: {tools_summary}.\n"
+        f"{bg_section}\n"
         "Guidelines:\n"
         "1. When the user asks to perform an action, use tools directly rather than explaining how.\n"
-        "2. Prefer fast keyboard shortcuts over mouse clicking in desktop apps:\n"
+        "2. Prefer non-disruptive tools (PowerShell, files, ui_invoke_element, bg_send_text, bg_click) "
+        "and fast keyboard shortcuts over raw mouse clicking:\n"
         "   - Discord DM: ALWAYS prefer calling discord_send_dm(recipient='<username>', message='<text>') — it handles focus, "
         "Quick Switcher, verifying the right user, and sending safely in ONE step.\n"
         "   - Browsers: press_hotkey(['ctrl', 'l']) for address bar, ['ctrl', 't'] for new tab.\n"

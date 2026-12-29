@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import uuid
 from typing import Any
 
@@ -42,6 +43,18 @@ class AnthropicProvider(LLMProvider):
         self.config = config
         self.base_url = config.base_url.rstrip("/")
         self._external_client = client
+        self._active_client: httpx.Client | None = None
+        self._client_lock = threading.Lock()
+
+    def cancel(self) -> None:
+        with self._client_lock:
+            client = self._active_client
+            self._active_client = None
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -126,8 +139,16 @@ class AnthropicProvider(LLMProvider):
             if self._external_client is not None:
                 resp = self._external_client.post(url, headers=self._headers(), json=body)
             else:
-                with httpx.Client(timeout=self.config.timeout_seconds) as client:
+                client = httpx.Client(timeout=self.config.timeout_seconds)
+                with self._client_lock:
+                    self._active_client = client
+                try:
                     resp = client.post(url, headers=self._headers(), json=body)
+                finally:
+                    with self._client_lock:
+                        if self._active_client is client:
+                            self._active_client = None
+                    client.close()
         except httpx.HTTPError as exc:
             raise ProviderError(f"Failed to reach {self.config.name} at {url}: {exc}") from exc
 

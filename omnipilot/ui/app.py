@@ -30,9 +30,9 @@ class _Bridge(QObject):
     hotkey_popup = Signal()
     hotkey_voice = Signal()
     hotkey_screenshot = Signal()
-    agent_event = Signal(object)
-    agent_done = Signal(str, bool)  # (final_text, spoke_mode)
-    confirm_request = Signal(str, object, str, str)
+    agent_event = Signal(int, object)  # (run_id, event)
+    agent_done = Signal(int, str, bool)  # (run_id, final_text, spoke_mode)
+    confirm_request = Signal(int, str, object, str, str)  # (run_id, tool, args, risk, reason)
     status_update = Signal(str)
     voice_transcribed = Signal(bool, str)
 
@@ -60,6 +60,8 @@ class OmniPilotApp:
         self._pending_confirm_hwnd: int = 0
         self._pending_screenshot: tuple[Any, str] | None = None
         self._running_agent = False
+        self._run_id = 0
+        self._popup_hwnd = 0
 
         provider_names = list(self.config.providers.keys())
         initial_pos = (
@@ -68,6 +70,7 @@ class OmniPilotApp:
             else None
         )
         self.popup = PopupWindow(provider_names, self.config.active_provider, initial_pos=initial_pos)
+        self.popup.set_background_mode(self.config.background_mode)
         self.tray = OmniTray(provider_names, self.config.active_provider)
 
         self._wire_signals()
@@ -77,6 +80,10 @@ class OmniPilotApp:
         self.tray.show()
         if not self.config.start_minimized:
             self.popup.show_centered()
+        try:
+            self._popup_hwnd = int(self.popup.winId())
+        except Exception:
+            self._popup_hwnd = 0
 
         self.qt_app.aboutToQuit.connect(self._shutdown)
 
@@ -97,7 +104,7 @@ class OmniPilotApp:
         self.bridge.hotkey_screenshot.connect(self._screenshot_chat)
         self.bridge.agent_event.connect(self._on_agent_event)
         self.bridge.agent_done.connect(self._on_agent_done)
-        self.bridge.confirm_request.connect(self.popup.show_confirmation)
+        self.bridge.confirm_request.connect(self._on_confirm_request)
         self.bridge.status_update.connect(self.popup.set_status)
         self.bridge.voice_transcribed.connect(self._on_voice_transcribed)
 
@@ -106,11 +113,12 @@ class OmniPilotApp:
             lambda text, shot: self._run_prompt(text, include_screenshot=shot, voice_mode=False)
         )
         self.popup.screen_toggled.connect(self._on_screen_toggled)
+        self.popup.background_toggled.connect(self._on_background_toggled)
         self.popup.mic_toggled.connect(self._toggle_voice)
         self.popup.provider_changed.connect(self._switch_provider)
         self.popup.settings_requested.connect(self._open_settings)
         self.popup.clear_requested.connect(self._on_clear_requested)
-        self.popup.cancel_requested.connect(self.agent.cancel)
+        self.popup.cancel_requested.connect(self._on_cancel_requested)
         self.popup.confirm_responded.connect(self._on_confirm_responded)
         self.popup.position_changed.connect(self._on_popup_moved)
 
@@ -173,6 +181,16 @@ class OmniPilotApp:
             self.tray.update_providers(names, self.config.active_provider)
             self._register_hotkeys()
             self._sync_mcp_async()
+
+    def _on_background_toggled(self, enabled: bool) -> None:
+        self.config.background_mode = enabled
+        self.popup.set_background_mode(enabled)
+        save_config(self.config)
+        self.popup.set_status(
+            "Background mode ON — prefers no-mouse, no-focus tools."
+            if enabled
+            else "Foreground mode — standard desktop control enabled."
+        )
 
     def _on_clear_requested(self) -> None:
         self._pending_screenshot = None
@@ -290,6 +308,10 @@ class OmniPilotApp:
 
         self._running_agent = True
         self._allow_medium_for_task = False
+        self._run_id += 1
+        run_id = self._run_id
+        background_mode = self.config.background_mode
+        popup_hwnd = self._popup_hwnd
         self.popup.set_busy(True)
         self.popup.append_message("user", text)
 
@@ -303,6 +325,8 @@ class OmniPilotApp:
                 )
 
         def _confirm_fn(tool_name: str, args: dict[str, Any], risk: RiskLevel, reason: str) -> bool:
+            if run_id != self._run_id:
+                return False
             if risk == RiskLevel.MEDIUM and self._allow_medium_for_task:
                 return True
             self._confirm_event.clear()
@@ -314,13 +338,15 @@ class OmniPilotApp:
                     import win32gui
 
                     fg = win32gui.GetForegroundWindow()
-                    popup_hwnd = int(self.popup.winId())
+                    # Use cached main-thread HWND — never call QWidget.winId() from a worker thread.
                     if fg and fg != popup_hwnd:
                         self._pending_confirm_hwnd = fg
                 except Exception:
                     pass
-            self.bridge.confirm_request.emit(tool_name, args, risk.value, reason)
+            self.bridge.confirm_request.emit(run_id, tool_name, args, risk.value, reason)
             self._confirm_event.wait()
+            if run_id != self._run_id:
+                return False
             approved = self._confirm_result in ("once", "task")
             if self._confirm_result == "task" and risk == RiskLevel.MEDIUM:
                 self._allow_medium_for_task = True
@@ -342,14 +368,21 @@ class OmniPilotApp:
             return approved
 
         def _worker() -> None:
-            final = self.agent.run(
-                text,
-                images=images or None,
-                voice_mode=voice_mode,
-                on_event=self.bridge.agent_event.emit,
-                confirm_fn=_confirm_fn,
-            )
-            self.bridge.agent_done.emit(final, voice_mode)
+            final = "Cancelled."
+            try:
+                final = self.agent.run(
+                    text,
+                    images=images or None,
+                    voice_mode=voice_mode,
+                    background_mode=background_mode,
+                    on_event=lambda evt: self.bridge.agent_event.emit(run_id, evt),
+                    confirm_fn=_confirm_fn,
+                )
+            except Exception as exc:
+                final = f"Error: {exc}"
+                self.bridge.agent_event.emit(run_id, AgentEvent(kind="error", text=final))
+            finally:
+                self.bridge.agent_done.emit(run_id, final, voice_mode)
 
         threading.Thread(target=_worker, daemon=True, name="omnipilot-agent").start()
 
@@ -358,11 +391,33 @@ class OmniPilotApp:
         self.config.popup_y = y
         save_config(self.config)
 
+    def _on_cancel_requested(self) -> None:
+        """Immediately stop the active run, unblock pending confirmations, and abort in-flight LLM HTTP."""
+        self._run_id += 1
+        self._confirm_result = "deny"
+        self._confirm_event.set()
+        self.popup.hide_confirmation()
+        self.agent.cancel()
+        self._running_agent = False
+        self._allow_medium_for_task = False
+        self.popup.set_busy(False)
+        self.popup.append_message("warn", "Stopped by user.")
+        self.popup.set_status("Stopped.")
+
+    def _on_confirm_request(
+        self, run_id: int, tool_name: str, args: dict[str, Any], risk: str, reason: str
+    ) -> None:
+        if run_id != self._run_id:
+            return
+        self.popup.show_confirmation(tool_name, args, risk, reason)
+
     def _on_confirm_responded(self, choice: str) -> None:
         self._confirm_result = choice
         self._confirm_event.set()
 
-    def _on_agent_event(self, event: AgentEvent) -> None:
+    def _on_agent_event(self, run_id: int, event: AgentEvent) -> None:
+        if run_id != self._run_id:
+            return
         if event.kind == "thinking":
             self.popup.set_status(event.text)
         elif event.kind == "tool_call":
@@ -370,16 +425,19 @@ class OmniPilotApp:
             self.popup.append_message("tool", f"calling {event.args}", tool_name=event.tool_name)
         elif event.kind == "tool_result":
             self.popup.append_message("tool", event.text, tool_name=event.tool_name)
-        elif event.kind in ("blocked", "denied"):
-            self.popup.append_message("warn", f"{event.tool_name}: {event.text}")
+        elif event.kind in ("blocked", "denied", "cancelled"):
+            self.popup.append_message("warn", f"{event.tool_name}: {event.text}" if event.tool_name else event.text)
         elif event.kind == "error":
             self.popup.append_message("error", event.text)
         elif event.kind == "assistant":
             self.popup.append_message("assistant", event.text)
 
-    def _on_agent_done(self, final_text: str, voice_mode: bool) -> None:
+    def _on_agent_done(self, run_id: int, final_text: str, voice_mode: bool) -> None:
+        if run_id != self._run_id:
+            return
         self._running_agent = False
         self._allow_medium_for_task = False
+        self.popup.hide_confirmation()
         self.popup.set_busy(False)
         self.popup.set_status("Ready")
         if voice_mode and self.config.voice.tts_enabled:

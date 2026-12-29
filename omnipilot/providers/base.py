@@ -56,3 +56,7 @@ class LLMProvider(ABC):
     def list_models(self) -> list[str]:
         """Return available model identifiers if the backend supports discovery."""
         return []
+
+    def cancel(self) -> None:
+        """Abort any in-flight provider request if supported."""
+        return None

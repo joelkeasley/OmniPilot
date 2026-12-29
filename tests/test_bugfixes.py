@@ -201,3 +201,90 @@ def test_find_monitor_for_cursor_and_screen_button_state() -> None:
     # Programmatic state updates must not recursively trigger capture.
     assert emitted == []
     popup.close()
+
+
+def test_background_tools_registered_and_bg_mode_prompt() -> None:
+    from omnipilot.agent.prompts import build_system_prompt
+
+    registry = build_default_registry()
+    names = set(registry.names())
+    assert {"ui_invoke_element", "bg_click", "bg_send_text"}.issubset(names)
+
+    fg_prompt = build_system_prompt(sorted(names), background_mode=False)
+    bg_prompt = build_system_prompt(sorted(names), background_mode=True)
+    assert "EXECUTION MODE — BACKGROUND" not in fg_prompt
+    assert "EXECUTION MODE — BACKGROUND" in bg_prompt
+
+    cfg = AppConfig(background_mode=True)
+    assert AppConfig.from_dict(cfg.to_dict()).background_mode is True
+
+
+def test_agent_cancel_aborts_provider_and_returns_cancelled(tmp_path) -> None:
+    from omnipilot.agent.loop import AgentEvent, AgentLoop
+    from omnipilot.config import SafetyConfig
+    from omnipilot.providers.base import LLMProvider, ProviderError
+    from omnipilot.safety import SafetyGuard
+    from omnipilot.tools.base import ToolRegistry
+
+    class AbortableProvider(LLMProvider):
+        def __init__(self) -> None:
+            self.cancelled = False
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def chat(self, messages, tools=None):
+            self.cancel()
+            raise ProviderError("connection closed")
+
+    prov = AbortableProvider()
+    loop = AgentLoop(prov, ToolRegistry(), SafetyGuard(SafetyConfig(), tmp_path / "audit.jsonl"))
+    events: list[AgentEvent] = []
+    # Pre-trigger cancel as Stop button would while provider.chat is in-flight.
+    loop.cancel()
+    assert prov.cancelled
+    out = loop.run("Do something slow", on_event=events.append)
+    # Also verify cancel called inside chat cleanly emits cancelled instead of error.
+    class MidFlightCancelProvider(LLMProvider):
+        def __init__(self, target_loop: AgentLoop) -> None:
+            self.target_loop = target_loop
+
+        def chat(self, messages, tools=None):
+            self.target_loop.cancel()
+            raise ProviderError("client closed")
+
+    loop2 = AgentLoop(ToolRegistry() and prov, ToolRegistry(), SafetyGuard(SafetyConfig(), tmp_path / "audit2.jsonl"))
+    loop2.provider = MidFlightCancelProvider(loop2)
+    events2: list[AgentEvent] = []
+    out2 = loop2.run("Slow request", on_event=events2.append)
+    assert out2 == "Cancelled."
+    assert any(e.kind == "cancelled" for e in events2)
+    _ = out
+
+
+def test_bg_button_nofocus_and_state_and_no_attachthreadinput() -> None:
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from pathlib import Path
+
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from omnipilot.ui.popup import PopupWindow
+
+    app = QApplication.instance() or QApplication([])
+    _ = app
+    cfg = AppConfig()
+    popup = PopupWindow(list(cfg.providers), cfg.active_provider)
+    assert popup.bg_btn.focusPolicy() == Qt.FocusPolicy.NoFocus
+    emitted: list[bool] = []
+    popup.background_toggled.connect(emitted.append)
+    popup.set_background_mode(True)
+    assert popup.bg_btn.isChecked()
+    assert popup.bg_btn.text() == "BG ✓"
+    assert emitted == []
+    popup.close()
+
+    # Confirm deadlock-prone AttachThreadInput call was removed from _force_foreground.
+    src = Path(__file__).resolve().parent.parent / "omnipilot" / "tools" / "apps_windows.py"
+    code = src.read_text(encoding="utf-8")
+    assert "user32.AttachThreadInput" not in code

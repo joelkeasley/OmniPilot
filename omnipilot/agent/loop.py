@@ -48,19 +48,28 @@ class AgentLoop:
 
     def cancel(self) -> None:
         self._cancel_requested = True
+        try:
+            self.provider.cancel()
+        except Exception:
+            pass
 
     def run(
         self,
         user_text: str,
         images: list[ImageAttachment] | None = None,
         voice_mode: bool = False,
+        background_mode: bool = False,
         on_event: EventCallback | None = None,
         confirm_fn: ConfirmationCallback | None = None,
     ) -> str:
         self._cancel_requested = False
         emit = on_event or (lambda _evt: None)
 
-        system_prompt = build_system_prompt(self.registry.names(), voice_mode=voice_mode)
+        system_prompt = build_system_prompt(
+            self.registry.names(),
+            voice_mode=voice_mode,
+            background_mode=background_mode,
+        )
         self.history.append(
             ChatMessage(role="user", content=user_text, images=list(images or []))
         )
@@ -79,11 +88,21 @@ class AgentLoop:
             try:
                 response = self.provider.chat(messages, tools=tool_schemas or None)
             except ProviderError as exc:
+                if self._cancel_requested:
+                    emit(AgentEvent(kind="cancelled", text="Cancelled by user."))
+                    return "Cancelled."
                 emit(AgentEvent(kind="error", text=str(exc)))
                 return f"Error: {exc}"
             except Exception as exc:
+                if self._cancel_requested:
+                    emit(AgentEvent(kind="cancelled", text="Cancelled by user."))
+                    return "Cancelled."
                 emit(AgentEvent(kind="error", text=f"Unexpected error: {exc}"))
                 return f"Error: {exc}"
+
+            if self._cancel_requested:
+                emit(AgentEvent(kind="cancelled", text="Cancelled by user."))
+                return "Cancelled."
 
             assistant_msg = ChatMessage(
                 role="assistant",
@@ -152,6 +171,9 @@ class AgentLoop:
                         continue
 
                 result = self.registry.execute(tc.name, tc.arguments)
+                if self._cancel_requested:
+                    emit(AgentEvent(kind="cancelled", text="Cancelled by user."))
+                    return "Cancelled."
                 result_str = result.to_json()
                 self.safety.log_action(
                     tc.name,

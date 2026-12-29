@@ -106,6 +106,7 @@ class AppConfig:
     safety: SafetyConfig = field(default_factory=SafetyConfig)
     mcp_servers: list[MCPServerConfig] = field(default_factory=list)
     include_screen_context: bool = False
+    background_mode: bool = False
     start_minimized: bool = False
     browser_headless: bool = False
     popup_x: int | None = None
@@ -131,6 +132,7 @@ class AppConfig:
             "safety": asdict(self.safety),
             "mcp_servers": [asdict(s) for s in self.mcp_servers],
             "include_screen_context": self.include_screen_context,
+            "background_mode": self.background_mode,
             "start_minimized": self.start_minimized,
             "browser_headless": self.browser_headless,
             "popup_x": self.popup_x,
@@ -161,6 +163,7 @@ class AppConfig:
             safety=safety,
             mcp_servers=mcp_servers,
             include_screen_context=bool(data.get("include_screen_context", False)),
+            background_mode=bool(data.get("background_mode", False)),
             start_minimized=bool(data.get("start_minimized", False)),
             browser_headless=bool(data.get("browser_headless", False)),
             popup_x=data.get("popup_x"),

@@ -42,6 +42,7 @@ class PopupWindow(QWidget):
 
     send_requested = Signal(str, bool)  # (prompt_text, include_screenshot)
     screen_toggled = Signal(bool)
+    background_toggled = Signal(bool)
     mic_toggled = Signal()
     provider_changed = Signal(str)
     settings_requested = Signal()
@@ -103,6 +104,14 @@ class PopupWindow(QWidget):
         h_layout.addWidget(self.provider_combo)
 
         h_layout.addStretch(1)
+
+        self.bg_btn = QPushButton("BG")
+        self.bg_btn.setObjectName("IconBtn")
+        self.bg_btn.setCheckable(True)
+        self.bg_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bg_btn.setToolTip("Background mode: prefer tools that don't move your mouse or steal focus")
+        self.bg_btn.clicked.connect(self.background_toggled.emit)
+        h_layout.addWidget(self.bg_btn)
 
         self.screen_btn = QPushButton("Screen")
         self.screen_btn.setObjectName("IconBtn")
@@ -280,6 +289,10 @@ class PopupWindow(QWidget):
         self.mic_btn.style().unpolish(self.mic_btn)
         self.mic_btn.style().polish(self.mic_btn)
 
+    def set_background_mode(self, enabled: bool) -> None:
+        self.bg_btn.setChecked(enabled)
+        self.bg_btn.setText("BG ✓" if enabled else "BG")
+
     def set_screen_attached(self, attached: bool, tooltip: str = "") -> None:
         self.screen_btn.setChecked(attached)
         self.screen_btn.setText("Screen ✓" if attached else "Screen")
@@ -323,6 +336,9 @@ class PopupWindow(QWidget):
         )
         self.confirm_banner.show()
         self.show_centered()
+
+    def hide_confirmation(self) -> None:
+        self.confirm_banner.hide()
 
     def _answer_confirm(self, choice: str) -> None:
         self.confirm_banner.hide()
