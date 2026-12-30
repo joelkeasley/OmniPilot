@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizeGrip,
     QTextBrowser,
     QTextEdit,
     QVBoxLayout,
@@ -50,20 +51,29 @@ class PopupWindow(QWidget):
     cancel_requested = Signal()
     confirm_responded = Signal(str)  # "once" | "task" | "deny"
     position_changed = Signal(int, int)
+    size_changed = Signal(int, int)
+    conversation_selected = Signal(str)
+    new_conversation_requested = Signal()
+    delete_conversation_requested = Signal()
+    export_conversation_requested = Signal()
 
     def __init__(
         self,
         providers: list[str],
         active_provider: str,
         initial_pos: tuple[int, int] | None = None,
+        initial_size: tuple[int, int] | None = None,
     ) -> None:
         super().__init__()
         self._drag_offset: QPoint | None = None
         self._user_pos: QPoint | None = (
             QPoint(initial_pos[0], initial_pos[1]) if initial_pos is not None else None
         )
+        self._user_height: int | None = initial_size[1] if initial_size is not None else None
+        self._init_done = False
         self._busy = False
         self._entries: list[str] = []
+        self._plain_entries: list[str] = []
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -72,7 +82,10 @@ class PopupWindow(QWidget):
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setStyleSheet(DARK_QSS)
-        self.resize(680, 180)
+        self.setMinimumSize(480, 180)
+        start_w = max(480, initial_size[0]) if initial_size is not None else 680
+        start_h = max(180, initial_size[1]) if initial_size is not None else 180
+        self.resize(start_w, start_h)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
@@ -142,14 +155,44 @@ class PopupWindow(QWidget):
 
         layout.addWidget(header)
 
-        # Transcript (hidden until first message)
+        # Compact conversation switcher row
+        conv_row = QHBoxLayout()
+        conv_row.setContentsMargins(0, 0, 0, 0)
+        conv_row.setSpacing(6)
+        self.conv_combo = QComboBox()
+        self.conv_combo.setToolTip("Switch saved conversations (resumes where you left off)")
+        self.conv_combo.currentIndexChanged.connect(self._on_conv_index_changed)
+        conv_row.addWidget(self.conv_combo, 1)
+
+        self.new_conv_btn = QPushButton("+ New")
+        self.new_conv_btn.setObjectName("IconBtn")
+        self.new_conv_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.new_conv_btn.setToolTip("Start a new conversation (keeps previous chats saved)")
+        self.new_conv_btn.clicked.connect(self.new_conversation_requested.emit)
+        conv_row.addWidget(self.new_conv_btn)
+
+        self.export_conv_btn = QPushButton("Export")
+        self.export_conv_btn.setObjectName("IconBtn")
+        self.export_conv_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.export_conv_btn.setToolTip("Export current conversation to Notepad")
+        self.export_conv_btn.clicked.connect(self.export_conversation_requested.emit)
+        conv_row.addWidget(self.export_conv_btn)
+
+        self.del_conv_btn = QPushButton("Del")
+        self.del_conv_btn.setObjectName("IconBtn")
+        self.del_conv_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.del_conv_btn.setToolTip("Delete the current conversation")
+        self.del_conv_btn.clicked.connect(self.delete_conversation_requested.emit)
+        conv_row.addWidget(self.del_conv_btn)
+        layout.addLayout(conv_row)
+
+        # Transcript (hidden until first message; grows freely when user resizes popup)
         self.transcript = QTextBrowser()
         self.transcript.setObjectName("TranscriptView")
         self.transcript.setOpenExternalLinks(True)
-        self.transcript.setMinimumHeight(180)
-        self.transcript.setMaximumHeight(340)
+        self.transcript.setMinimumHeight(140)
         self.transcript.hide()
-        layout.addWidget(self.transcript)
+        layout.addWidget(self.transcript, 1)
 
         # Inline confirmation banner (shown only when safety policy requires approval)
         self.confirm_banner = QFrame()
@@ -208,12 +251,26 @@ class PopupWindow(QWidget):
 
         layout.addLayout(input_row)
 
-        # Footer status
+        # Footer status + bottom-right resize grip
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 0, 0, 0)
         self.status_label = QLabel("Ready — press Esc to hide")
         self.status_label.setObjectName("StatusLabel")
-        layout.addWidget(self.status_label)
+        footer.addWidget(self.status_label, 1)
+        self.size_grip = QSizeGrip(self.root)
+        self.size_grip.setFixedSize(16, 16)
+        self.size_grip.setToolTip("Drag to resize OmniPilot")
+        footer.addWidget(self.size_grip, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
+        layout.addLayout(footer)
 
         self.installEventFilter(self)
+        self._init_done = True
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._init_done and self.transcript.isVisible():
+            self._user_height = self.height()
+            self.size_changed.emit(self.width(), self.height())
 
     def eventFilter(self, obj: Any, event: QEvent) -> bool:
         if event.type() == QEvent.Type.KeyPress:
@@ -310,20 +367,27 @@ class PopupWindow(QWidget):
         safe = html.escape(text).replace("\n", "<br>")
         if role == "user":
             block = f'<div style="margin:6px 0;color:#C7D2FE;"><b>You:</b> {safe}</div>'
+            plain = f"You:\n{text}"
         elif role == "assistant":
             block = f'<div style="margin:8px 0;color:#F8FAFC;"><b>AI:</b> {safe}</div>'
+            plain = f"AI:\n{text}"
         elif role == "tool":
             tname = html.escape(tool_name)
             block = f'<div style="margin:3px 0;font-size:12px;color:#94A3B8;">⚙ <i>{tname}</i> — {safe}</div>'
+            plain = f"  [{tool_name or 'tool'}] {text}"
         elif role == "error":
             block = f'<div style="margin:6px 0;color:#FCA5A5;"><b>Error:</b> {safe}</div>'
+            plain = f"ERROR: {text}"
         else:
             block = f'<div style="margin:4px 0;color:#FCD34D;">{safe}</div>'
+            plain = f"WARNING: {text}"
 
         self._entries.append(block)
+        self._plain_entries.append(plain)
         if not self.transcript.isVisible():
             self.transcript.show()
-            self.resize(self.width(), max(self.height(), 420))
+            target_h = self._user_height if (self._user_height and self._user_height >= 300) else 420
+            self.resize(self.width(), max(self.height(), target_h))
         self.transcript.setHtml("".join(self._entries))
         sb = self.transcript.verticalScrollBar()
         sb.setValue(sb.maximum())
@@ -355,10 +419,37 @@ class PopupWindow(QWidget):
         self.prompt_input.clear()
         self.send_requested.emit(text, include_shot)
 
-    def _on_clear_clicked(self) -> None:
+    def update_conversations(self, items: list[tuple[str, str]], active_id: str) -> None:
+        """Populate saved conversations dropdown with (conv_id, title) pairs."""
+        self.conv_combo.blockSignals(True)
+        self.conv_combo.clear()
+        selected_idx = -1
+        for idx, (cid, title) in enumerate(items):
+            self.conv_combo.addItem(title, cid)
+            if cid == active_id:
+                selected_idx = idx
+        if selected_idx >= 0:
+            self.conv_combo.setCurrentIndex(selected_idx)
+        self.conv_combo.blockSignals(False)
+
+    def _on_conv_index_changed(self, idx: int) -> None:
+        if idx < 0:
+            return
+        cid = self.conv_combo.itemData(idx)
+        if cid:
+            self.conversation_selected.emit(str(cid))
+
+    def plain_transcript(self) -> list[str]:
+        return list(self._plain_entries)
+
+    def reset_transcript(self) -> None:
         self._entries.clear()
+        self._plain_entries.clear()
         self.transcript.clear()
         self.transcript.hide()
         self.confirm_banner.hide()
         self.resize(self.width(), 180)
+
+    def _on_clear_clicked(self) -> None:
+        self.reset_transcript()
         self.clear_requested.emit()

@@ -46,6 +46,9 @@ class AgentLoop:
     def reset(self) -> None:
         self.history.clear()
 
+    def set_history(self, messages: list[ChatMessage]) -> None:
+        self.history = list(messages)
+
     def cancel(self) -> None:
         self._cancel_requested = True
         try:
@@ -59,6 +62,7 @@ class AgentLoop:
         images: list[ImageAttachment] | None = None,
         voice_mode: bool = False,
         background_mode: bool = False,
+        memory_notes: list[str] | None = None,
         on_event: EventCallback | None = None,
         confirm_fn: ConfirmationCallback | None = None,
     ) -> str:
@@ -69,15 +73,21 @@ class AgentLoop:
             self.registry.names(),
             voice_mode=voice_mode,
             background_mode=background_mode,
+            memory_notes=memory_notes,
         )
-        self.history.append(
-            ChatMessage(role="user", content=user_text, images=list(images or []))
-        )
+        attached_images = list(images or [])
+        # Persist text-only history so stale screenshots are never re-sent on follow-up tasks.
+        history_content = f"{user_text}\n[Screenshot was attached for this turn.]" if attached_images else user_text
+        self.history.append(ChatMessage(role="user", content=history_content))
 
-        # Keep conversation window bounded to stay snappy on local models.
-        recent_history = self.history[-24:]
+        # Keep conversation window bounded in both turns and chars so local models don't overflow context.
+        recent_history = _trim_history_for_context(self.history[-20:], max_total_chars=18000)
+        if attached_images and recent_history:
+            recent_history[-1] = ChatMessage(role="user", content=user_text, images=attached_images)
         messages = [ChatMessage(role="system", content=system_prompt), *recent_history]
         tool_schemas = self.registry.to_openai_tools()
+        empty_nudged = False
+        ran_any_tool = False
 
         for step in range(self.max_steps):
             if self._cancel_requested:
@@ -113,9 +123,39 @@ class AgentLoop:
             self.history.append(assistant_msg)
 
             if not response.tool_calls:
-                final_text = response.content.strip() or "(Done)"
-                emit(AgentEvent(kind="assistant", text=final_text))
-                return final_text
+                text = response.content.strip()
+                if not text:
+                    # Local models (e.g. LM Studio) sometimes emit an empty reply right after gathering tool data.
+                    # Nudge once so the model finishes the task instead of printing a misleading "(Done)".
+                    if ran_any_tool and not empty_nudged and step < self.max_steps - 1:
+                        empty_nudged = True
+                        messages.append(
+                            ChatMessage(
+                                role="user",
+                                content=(
+                                    "Your previous response was empty and the task is not finished yet. "
+                                    "Either call the next tool to complete the requested task (e.g. write the file) "
+                                    "or reply clearly with the final answer."
+                                ),
+                            )
+                        )
+                        continue
+                    if response.finish_reason == "length":
+                        text = (
+                            "Model stopped early because it hit the output/context limit before finishing. "
+                            "Try increasing Max Tokens in Settings, raising context length in LM Studio, or starting a + New chat."
+                        )
+                    else:
+                        text = (
+                            "Model returned an empty response without completing the task. "
+                            "Try checking LM Studio's context length or sending a follow-up."
+                        )
+                    emit(AgentEvent(kind="assistant", text=text))
+                    return text
+                emit(AgentEvent(kind="assistant", text=text))
+                return text
+
+            ran_any_tool = True
 
             for tc in response.tool_calls:
                 if self._cancel_requested:
@@ -211,3 +251,33 @@ class AgentLoop:
         msg = f"Stopped after reaching maximum steps ({self.max_steps})."
         emit(AgentEvent(kind="assistant", text=msg))
         return msg
+
+
+def _trim_history_for_context(history: list[ChatMessage], max_total_chars: int = 18000) -> list[ChatMessage]:
+    """Compact older bulky tool outputs so local models don't run out of context mid-task."""
+    result: list[ChatMessage] = []
+    # Compact tool messages except the most recent 2 messages.
+    cutoff = max(0, len(history) - 4)
+    for idx, msg in enumerate(history):
+        if msg.role == "tool" and idx < cutoff and len(msg.content) > 600:
+            compact = msg.content[:600] + "\n... (older tool output trimmed for context)"
+            result.append(
+                ChatMessage(
+                    role=msg.role,
+                    content=compact,
+                    tool_call_id=msg.tool_call_id,
+                    tool_name=msg.tool_name,
+                )
+            )
+        else:
+            result.append(msg)
+
+    # Drop oldest messages (keeping the latest user message) if still over budget.
+    total = sum(len(m.content) for m in result)
+    while len(result) > 2 and total > max_total_chars:
+        dropped = result.pop(0)
+        total -= len(dropped.content)
+    # Don't start the window with an orphaned tool message (invalid on OpenAI/LM Studio).
+    while len(result) > 1 and result[0].role == "tool":
+        result.pop(0)
+    return result

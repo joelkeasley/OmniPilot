@@ -1,4 +1,4 @@
-# Builds standalone OmniPilot.exe (PyInstaller) and OmniPilot-Setup-0.1.2.exe (Inno Setup)
+# Builds standalone OmniPilot.exe (PyInstaller) and OmniPilot-Setup-0.1.3.exe (Inno Setup)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -28,4 +28,4 @@ if (-not $Iscc) {
 Write-Host "==> Compiling Windows Installer with Inno Setup..." -ForegroundColor Cyan
 & $Iscc installer\omnipilot.iss
 
-Write-Host "==> Done! Installer ready in: $Root\dist\OmniPilot-Setup-0.1.2.exe" -ForegroundColor Green
+Write-Host "==> Done! Installer ready in: $Root\dist\OmniPilot-Setup-0.1.3.exe" -ForegroundColor Green

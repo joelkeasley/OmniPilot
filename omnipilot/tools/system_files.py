@@ -25,8 +25,8 @@ def run_powershell(command: str, timeout: int = 30) -> ToolResult:
         combined = stdout
         if stderr:
             combined = f"{stdout}\n[stderr]\n{stderr}".strip()
-        if len(combined) > 6000:
-            combined = combined[:6000] + "\n... (truncated)"
+        if len(combined) > 3500:
+            combined = combined[:3500] + "\n... (truncated)"
         return ToolResult(
             ok=completed.returncode == 0,
             data={"exit_code": completed.returncode, "output": combined},

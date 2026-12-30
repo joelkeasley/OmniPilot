@@ -5,8 +5,10 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -27,8 +30,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from omnipilot.config import AppConfig, MCPServerConfig, ProviderConfig
+from omnipilot.config import AppConfig, MCPServerConfig, ProviderConfig, provider_tier_note
+from omnipilot.providers.base import ChatMessage
 from omnipilot.providers.chatgpt_oauth import ChatGPTOAuthManager
+from omnipilot.providers.detector import ProviderStatus, detect_all_providers
 from omnipilot.providers.registry import create_provider
 from omnipilot.ui.theme import DARK_QSS
 from omnipilot.voice.stt import list_input_devices
@@ -38,16 +43,23 @@ class SettingsDialog(QDialog):
     """Configures OmniPilot providers, hotkeys, voice, safety, and MCP plugins."""
 
     _oauth_finished = Signal(bool, str)
+    _detection_finished = Signal(object, object)  # (statuses_dict, companion_apps_list)
+    _model_test_finished = Signal(bool, str, float)  # (ok, detail, elapsed_sec)
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("OmniPilot Settings")
+        # Match main popup's stays-on-top flag so Settings always opens in front of it.
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
         self.setStyleSheet(DARK_QSS)
-        self.resize(700, 520)
+        self.resize(760, 580)
         self._config = copy.deepcopy(config)
         self._current_provider_key = self._config.active_provider
         self._oauth = ChatGPTOAuthManager()
+        self._statuses: dict[str, ProviderStatus] = {}
         self._oauth_finished.connect(self._on_oauth_finished)
+        self._detection_finished.connect(self._on_detection_finished)
+        self._model_test_finished.connect(self._on_model_test_finished)
 
         main_layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -72,13 +84,36 @@ class SettingsDialog(QDialog):
     # --- Providers tab ---
     def _build_providers_tab(self) -> None:
         tab = QWidget()
-        layout = QHBoxLayout(tab)
+        outer = QVBoxLayout(tab)
+        outer.setSpacing(8)
+
+        # Detected AI bar at top
+        detect_row = QHBoxLayout()
+        self.detected_summary_label = QLabel("Scanning for local & configured AI providers...")
+        self.detected_summary_label.setWordWrap(True)
+        self.detected_summary_label.setStyleSheet(
+            "background-color: rgba(16, 185, 129, 18); "
+            "border: 1px solid rgba(52, 211, 153, 60); "
+            "border-radius: 6px; padding: 6px 10px; color: #CBD5E1; font-size: 12px;"
+        )
+        self.rescan_btn = QPushButton("Scan")
+        self.rescan_btn.setFixedWidth(68)
+        self.rescan_btn.setToolTip("Re-check running local AI servers, installed apps, and configured API keys")
+        self.rescan_btn.clicked.connect(self._run_provider_detection)
+        detect_row.addWidget(self.detected_summary_label, 1)
+        detect_row.addWidget(self.rescan_btn)
+        outer.addLayout(detect_row)
+
+        layout = QHBoxLayout()
+        outer.addLayout(layout, 1)
 
         self.prov_list = QListWidget()
-        self.prov_list.setFixedWidth(185)
+        self.prov_list.setFixedWidth(215)
         for name in self._config.providers:
-            self.prov_list.addItem(name)
-        self.prov_list.currentTextChanged.connect(self._on_provider_selected)
+            item = QListWidgetItem(name)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            self.prov_list.addItem(item)
+        self.prov_list.currentItemChanged.connect(self._on_provider_item_changed)
         layout.addWidget(self.prov_list)
 
         form_wrap = QWidget()
@@ -86,14 +121,31 @@ class SettingsDialog(QDialog):
         self.p_kind = QComboBox()
         self.p_kind.addItems(["openai_compat", "chatgpt_oauth", "anthropic"])
         self.p_kind.currentTextChanged.connect(lambda _t: self._update_oauth_visibility())
+
+        self.provider_note_label = QLabel("")
+        self.provider_note_label.setWordWrap(True)
+        self.provider_note_label.setStyleSheet(
+            "background-color: rgba(99, 102, 241, 22); "
+            "border: 1px solid rgba(129, 140, 248, 70); "
+            "border-radius: 6px; padding: 6px 8px; color: #CBD5E1; font-size: 12px;"
+        )
+
         self.p_base_url = QLineEdit()
         self.p_model = QComboBox()
         self.p_model.setEditable(True)
         self.refresh_models_btn = QPushButton("Refresh")
         self.refresh_models_btn.clicked.connect(self._refresh_models)
+        self.test_model_btn = QPushButton("Test")
+        self.test_model_btn.setToolTip("Send a tiny test prompt to confirm this provider and model actually work")
+        self.test_model_btn.clicked.connect(self._test_selected_model)
         model_row = QHBoxLayout()
         model_row.addWidget(self.p_model, 1)
         model_row.addWidget(self.refresh_models_btn)
+        model_row.addWidget(self.test_model_btn)
+
+        self.model_test_label = QLabel("")
+        self.model_test_label.setWordWrap(True)
+        self.model_test_label.hide()
 
         # ChatGPT Plus/Pro OAuth panel (shown when adapter == chatgpt_oauth)
         self.oauth_panel = QWidget()
@@ -130,9 +182,11 @@ class SettingsDialog(QDialog):
         self.p_active_btn.clicked.connect(self._set_active_provider)
 
         form.addRow("Adapter:", self.p_kind)
+        form.addRow("Plan / Auth:", self.provider_note_label)
         form.addRow("ChatGPT Plan:", self.oauth_panel)
         form.addRow("Base URL:", self.p_base_url)
         form.addRow("Model:", model_row)
+        form.addRow("", self.model_test_label)
         form.addRow(self.p_api_key_label, self.p_api_key)
         form.addRow(self.p_api_key_env_label, self.p_api_key_env)
         form.addRow("Temperature:", self.p_temp)
@@ -145,9 +199,64 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(tab, "AI Providers")
 
         self._load_provider_fields(self._current_provider_key)
-        items = self.prov_list.findItems(self._current_provider_key, Qt.MatchFlag.MatchExactly)
-        if items:
-            self.prov_list.setCurrentItem(items[0])
+        for idx in range(self.prov_list.count()):
+            item = self.prov_list.item(idx)
+            if item.data(Qt.ItemDataRole.UserRole) == self._current_provider_key:
+                self.prov_list.setCurrentRow(idx)
+                break
+        self._run_provider_detection()
+
+    def _run_provider_detection(self) -> None:
+        self.rescan_btn.setEnabled(False)
+        self.detected_summary_label.setText("Scanning for local & configured AI providers...")
+        cfg_snapshot = copy.deepcopy(self._config)
+
+        def _worker() -> None:
+            try:
+                statuses, companions = detect_all_providers(cfg_snapshot, oauth=self._oauth)
+            except Exception:
+                statuses, companions = {}, []
+            self._detection_finished.emit(statuses, companions)
+
+        threading.Thread(target=_worker, daemon=True, name="omnipilot-detect").start()
+
+    def _on_detection_finished(self, statuses: dict[str, ProviderStatus], companions: list[str]) -> None:
+        self.rescan_btn.setEnabled(True)
+        self._statuses = statuses or {}
+        color_map = {
+            "ready": ("●", "#34D399"),
+            "installed": ("◐", "#FBBF24"),
+            "missing": ("○", "#64748B"),
+        }
+        ready_names: list[str] = []
+        for idx in range(self.prov_list.count()):
+            item = self.prov_list.item(idx)
+            key = str(item.data(Qt.ItemDataRole.UserRole) or item.text())
+            st = self._statuses.get(key)
+            if st is None:
+                continue
+            dot, hex_color = color_map.get(st.state, ("○", "#64748B"))
+            item.setText(f"{dot}  {key}")
+            item.setForeground(QColor(hex_color if st.state != "missing" else "#94A3B8"))
+            item.setToolTip(f"{key}: {st.detail}")
+            if st.state == "ready":
+                ready_names.append(key)
+
+        parts: list[str] = []
+        if ready_names:
+            parts.append(f"Ready: {', '.join(ready_names)}")
+        if companions:
+            parts.append(f"Installed on PC: {', '.join(companions)}")
+        self.detected_summary_label.setText(
+            "  |  ".join(parts) if parts else "No running local AI servers or API keys detected yet."
+        )
+        self._update_oauth_visibility()
+
+    def _on_provider_item_changed(self, current: QListWidgetItem | None, _previous: QListWidgetItem | None) -> None:
+        if current is None:
+            return
+        name = str(current.data(Qt.ItemDataRole.UserRole) or current.text())
+        self._on_provider_selected(name)
 
     def _stash_provider_fields(self) -> None:
         key = self._current_provider_key
@@ -183,6 +292,11 @@ class SettingsDialog(QDialog):
 
     def _update_oauth_visibility(self) -> None:
         is_oauth = self.p_kind.currentText() == "chatgpt_oauth"
+        note = provider_tier_note(self._current_provider_key, self.p_kind.currentText())
+        st = self._statuses.get(self._current_provider_key)
+        if st is not None:
+            note = f"Status: {st.detail}\n{note}"
+        self.provider_note_label.setText(note)
         self._p_form.setRowVisible(self.oauth_panel, is_oauth)
         self._p_form.setRowVisible(self.p_api_key, not is_oauth)
         self._p_form.setRowVisible(self.p_api_key_env, not is_oauth)
@@ -231,7 +345,44 @@ class SettingsDialog(QDialog):
             return
         self._stash_provider_fields()
         self._current_provider_key = name
+        self.model_test_label.hide()
         self._load_provider_fields(name)
+
+    def _test_selected_model(self) -> None:
+        self._stash_provider_fields()
+        cfg = copy.deepcopy(self._config.providers[self._current_provider_key])
+        cfg.max_tokens = min(cfg.max_tokens, 64)
+        cfg.timeout_seconds = 25.0
+        self.test_model_btn.setEnabled(False)
+        self.model_test_label.setText(f"Testing {cfg.name} / {cfg.model}...")
+        self.model_test_label.setStyleSheet("color: #A5B4FC; font-size: 12px;")
+        self.model_test_label.show()
+
+        def _worker() -> None:
+            t0 = time.monotonic()
+            try:
+                provider = create_provider(cfg)
+                resp = provider.chat([ChatMessage(role="user", content="Reply with just OK.")])
+                elapsed = time.monotonic() - t0
+                snippet = (resp.content or "(empty response)").strip().replace("\n", " ")[:120]
+                ok = bool(resp.content and resp.content.strip())
+                self._model_test_finished.emit(ok, snippet, elapsed)
+            except Exception as exc:
+                elapsed = time.monotonic() - t0
+                self._model_test_finished.emit(False, str(exc)[:300], elapsed)
+
+        threading.Thread(target=_worker, daemon=True, name="omnipilot-model-test").start()
+
+    def _on_model_test_finished(self, ok: bool, detail: str, elapsed: float) -> None:
+        self.test_model_btn.setEnabled(True)
+        model = self.p_model.currentText().strip()
+        if ok:
+            self.model_test_label.setText(f"✅ Working — {model} responded in {elapsed:.1f}s: \"{detail}\"")
+            self.model_test_label.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 600;")
+        else:
+            self.model_test_label.setText(f"❌ Failed ({elapsed:.1f}s) — {detail}")
+            self.model_test_label.setStyleSheet("color: #FCA5A5; font-size: 12px;")
+        self.model_test_label.show()
 
     def _set_active_provider(self) -> None:
         self._stash_provider_fields()

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omnipilot"
-version = "0.1.2"
+version = "0.1.3"
 description = "Windows-first desktop AI controller with hotkey popup chat, local voice STT/TTS, UI automation, vision, and MCP plugins."
 readme = "README.md"
 requires-python = ">=3.11"

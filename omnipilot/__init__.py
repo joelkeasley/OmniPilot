@@ -1,3 +1,3 @@
 """OmniPilot - Windows-first hotkey & voice AI desktop controller."""
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"

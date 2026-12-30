@@ -288,3 +288,30 @@ def test_bg_button_nofocus_and_state_and_no_attachthreadinput() -> None:
     src = Path(__file__).resolve().parent.parent / "omnipilot" / "tools" / "apps_windows.py"
     code = src.read_text(encoding="utf-8")
     assert "user32.AttachThreadInput" not in code
+
+
+def test_screenshot_not_resent_on_followup_turn(tmp_path) -> None:
+    from omnipilot.agent.loop import AgentLoop
+    from omnipilot.config import SafetyConfig
+    from omnipilot.providers.base import ImageAttachment, LLMProvider, LLMResponse
+    from omnipilot.safety import SafetyGuard
+    from omnipilot.tools.base import ToolRegistry
+
+    class RecordingProvider(LLMProvider):
+        def __init__(self) -> None:
+            self.calls = []
+
+        def chat(self, messages, tools=None):
+            self.calls.append(list(messages))
+            return LLMResponse(content="OK")
+
+    prov = RecordingProvider()
+    loop = AgentLoop(prov, ToolRegistry(), SafetyGuard(SafetyConfig(), tmp_path / "audit.jsonl"))
+
+    # Turn 1 includes a screenshot image.
+    loop.run("What is this?", images=[ImageAttachment("image/jpeg", "YWJj")])
+    assert any(m.images for m in prov.calls[0])
+
+    # Turn 2 (follow-up without a new screenshot) must NOT carry the old screenshot image.
+    loop.run("Open calculator")
+    assert not any(m.images for m in prov.calls[1])

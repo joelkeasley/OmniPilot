@@ -158,7 +158,13 @@ class OpenAICompatProvider(LLMProvider):
 
         if resp.status_code >= 400:
             detail = resp.text[:500]
-            raise ProviderError(f"{self.config.name} returned HTTP {resp.status_code}: {detail}")
+            hint = ""
+            if "Multiturn chat is not enabled" in detail:
+                hint = (
+                    "\nHint: This model does not support multi-turn chat. "
+                    "Open Settings → AI Providers and pick a chat model such as gemini-3.5-flash-lite or gemini-helium."
+                )
+            raise ProviderError(f"{self.config.name} returned HTTP {resp.status_code}: {detail}{hint}")
 
         data = resp.json()
         choices = data.get("choices") or []
@@ -225,4 +231,34 @@ class OpenAICompatProvider(LLMProvider):
             except Exception:
                 pass
 
-        return sorted(set(models))
+        return _filter_models_for_endpoint(self.base_url, sorted(set(models)))
+
+
+_NON_CHAT_GEMINI_TOKENS = (
+    "embedding",
+    "imagen",
+    "veo",
+    "tts",
+    "audio",
+    "aqa",
+    "learnlm",
+    "antigravity-preview",
+    "robotics",
+    "computer-use",
+)
+
+
+def _filter_models_for_endpoint(base_url: str, models: list[str]) -> list[str]:
+    if "generativelanguage.googleapis.com" not in (base_url or "").lower():
+        return models
+    filtered = [
+        m for m in models
+        if not any(tok in m.lower() for tok in _NON_CHAT_GEMINI_TOKENS)
+    ]
+    # Keep recommended free/paid chat + tool-calling models first.
+    preferred = [
+        m for m in filtered
+        if any(p in m.lower() for p in ("gemini-3.5-flash-lite", "gemini-helium", "gemini-3.5-flash", "gemini-2.5-pro"))
+    ]
+    rest = [m for m in filtered if m not in preferred]
+    return preferred + rest

@@ -128,9 +128,9 @@ class ChatGPTOAuthManager:
         self._state = self._load()
 
     def _load(self) -> ChatGPTOAuthState:
-        if not self.path.exists():
-            return ChatGPTOAuthState()
         try:
+            if not self.path.exists():
+                return ChatGPTOAuthState()
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 return ChatGPTOAuthState()
@@ -203,8 +203,16 @@ class ChatGPTOAuthManager:
             raise ChatGPTOAuthError(f"Could not reach OpenAI token endpoint: {exc}") from exc
 
         if resp.status_code >= 400:
+            body_preview = resp.text[:400]
+            hint = ""
+            if "invalid_grant" in body_preview:
+                hint = (
+                    "\n\nNote: If you are using a Free ChatGPT account, OpenAI restricts third-party "
+                    "plan-usage sharing (chatgpt.tokens.use.direct) to eligible paid plans (Plus, Pro, Business). "
+                    "Try a paid account or use an OpenAI API key instead."
+                )
             raise ChatGPTOAuthError(
-                f"OpenAI OAuth token request failed (HTTP {resp.status_code}): {resp.text[:400]}"
+                f"OpenAI OAuth token request failed (HTTP {resp.status_code}): {body_preview}{hint}"
             )
         return resp.json()
 
@@ -271,8 +279,9 @@ class ChatGPTOAuthManager:
                     result["client_id"] = qs.get("client_id", [""])[0]
                     result["scope"] = qs.get("scope", [""])[0]
                     msg = (
-                        "<h2>Signed in to OmniPilot!</h2>"
-                        "<p>Your ChatGPT account is connected. You can close this browser tab.</p>"
+                        "<h2>Authorization received</h2>"
+                        "<p>Finishing sign-in in OmniPilot — check the OmniPilot window for status. "
+                        "You can close this browser tab.</p>"
                     )
                 body = (
                     "<!doctype html><html><body style='font-family:Segoe UI,sans-serif;"

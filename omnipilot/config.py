@@ -33,7 +33,7 @@ class ProviderConfig:
     supports_vision: bool = True
     supports_tools: bool = True
     temperature: float = 0.2
-    max_tokens: int = 2048
+    max_tokens: int = 4096
     timeout_seconds: float = 120.0
 
     def resolved_api_key(self) -> str:
@@ -111,6 +111,8 @@ class AppConfig:
     browser_headless: bool = False
     popup_x: int | None = None
     popup_y: int | None = None
+    popup_width: int | None = None
+    popup_height: int | None = None
 
     def __post_init__(self) -> None:
         if not self.providers:
@@ -137,6 +139,8 @@ class AppConfig:
             "browser_headless": self.browser_headless,
             "popup_x": self.popup_x,
             "popup_y": self.popup_y,
+            "popup_width": self.popup_width,
+            "popup_height": self.popup_height,
         }
 
     @classmethod
@@ -173,6 +177,8 @@ class AppConfig:
             browser_headless=bool(data.get("browser_headless", False)),
             popup_x=data.get("popup_x"),
             popup_y=data.get("popup_y"),
+            popup_width=data.get("popup_width"),
+            popup_height=data.get("popup_height"),
         )
 
 
@@ -215,6 +221,15 @@ def default_providers() -> dict[str, ProviderConfig]:
             supports_vision=True,
             supports_tools=True,
         ),
+        "Google Gemini (AI Studio)": ProviderConfig(
+            name="Google Gemini (AI Studio)",
+            kind="openai_compat",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            model="gemini-3.5-flash-lite",
+            api_key_env="GEMINI_API_KEY",
+            supports_vision=True,
+            supports_tools=True,
+        ),
         "OpenRouter": ProviderConfig(
             name="OpenRouter",
             kind="openai_compat",
@@ -243,6 +258,41 @@ def default_providers() -> dict[str, ProviderConfig]:
             supports_tools=True,
         ),
     }
+
+
+def provider_tier_note(name: str, kind: str) -> str:
+    """Concise, accurate auth & plan-tier guidance displayed in Settings → AI Providers."""
+    notes = {
+        "Ollama": "Local & free — runs offline via Ollama on your PC (no API key or paid plan needed).",
+        "LM Studio": "Local & free — start LM Studio's local server on port 1234 and click Refresh to load your model.",
+        "ChatGPT (Plus / Pro Sign-In)": (
+            "Plan OAuth: Eligible paid plans only (Plus, Pro, Business). "
+            "Free ChatGPT accounts do not include third-party plan-usage sharing (chatgpt.tokens.use.direct)."
+        ),
+        "OpenAI (ChatGPT)": (
+            "API key only: Uses separate pay-as-you-go API billing at platform.openai.com. "
+            "ChatGPT Plus/Pro web subscriptions do not include API credits."
+        ),
+        "Anthropic (Claude)": (
+            "API key only: Consumer OAuth (Free/Pro/Max/Ultra) is prohibited in third-party apps. "
+            "Pro includes no API credits; Max ($100/mo) and Ultra ($200/mo) include monthly Platform API credits via Claude Console."
+        ),
+        "Google Gemini (AI Studio)": (
+            "API key only (GEMINI_API_KEY from aistudio.google.com). "
+            "Free-tier keys cover models like gemini-3.5-flash-lite / gemini-helium (prompts may be used for product improvement); "
+            "Pro models require Google Cloud Billing linked in AI Studio (consumer Google AI Pro/Ultra plans are separate from API billing). "
+            "Antigravity OAuth tokens cannot be reused or proxied in third-party apps (ToS §6)."
+        ),
+        "OpenRouter": "API key only: Pay-as-you-go access to 100+ cloud models (includes some free models).",
+        "Custom OpenAI-Compatible": "Any OpenAI /v1/chat/completions-compatible server (vLLM, Groq, llama.cpp, Together, etc.).",
+    }
+    if name in notes:
+        return notes[name]
+    if kind == "chatgpt_oauth":
+        return notes["ChatGPT (Plus / Pro Sign-In)"]
+    if kind == "anthropic":
+        return notes["Anthropic (Claude)"]
+    return "Standard OpenAI-compatible API endpoint."
 
 
 def load_config(path: Path | None = None) -> AppConfig:

@@ -9,12 +9,14 @@ from typing import Any
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
+from omnipilot.agent.conversations import Conversation, ConversationStore
 from omnipilot.agent.loop import AgentEvent, AgentLoop
 from omnipilot.config import AppConfig, load_config, save_config
 from omnipilot.hotkeys import GlobalHotkeyManager
 from omnipilot.providers.registry import create_provider
 from omnipilot.safety import RiskLevel, SafetyGuard
 from omnipilot.tools import build_default_registry
+from omnipilot.tools.base import ToolResult, ToolSpec
 from omnipilot.tools.mcp_client import MCPManager
 from omnipilot.tools.vision import capture_screen_attachment
 from omnipilot.ui.popup import PopupWindow
@@ -43,7 +45,10 @@ class OmniPilotApp:
         self.qt_app.setQuitOnLastWindowClosed(False)
 
         self.config: AppConfig = load_config()
+        self.conversations = ConversationStore()
+        self._current_conv: Conversation = self.conversations.get_latest_or_create()
         self.registry = build_default_registry()
+        self._register_memory_tools()
         self.mcp = MCPManager(self.registry)
         self.safety = SafetyGuard(self.config.safety)
         self.stt = LocalWhisperSTT(self.config.voice)
@@ -52,6 +57,7 @@ class OmniPilotApp:
         self.bridge = _Bridge()
 
         self.agent = self._create_agent()
+        self.agent.set_history(self._current_conv.messages)
 
         self._confirm_event = threading.Event()
         self._confirm_result = "deny"
@@ -69,11 +75,22 @@ class OmniPilotApp:
             if self.config.popup_x is not None and self.config.popup_y is not None
             else None
         )
-        self.popup = PopupWindow(provider_names, self.config.active_provider, initial_pos=initial_pos)
+        initial_size = (
+            (int(self.config.popup_width), int(self.config.popup_height))
+            if self.config.popup_width is not None and self.config.popup_height is not None
+            else None
+        )
+        self.popup = PopupWindow(
+            provider_names,
+            self.config.active_provider,
+            initial_pos=initial_pos,
+            initial_size=initial_size,
+        )
         self.popup.set_background_mode(self.config.background_mode)
         self.tray = OmniTray(provider_names, self.config.active_provider)
 
         self._wire_signals()
+        self._refresh_conversation_ui(replay=True)
         self._register_hotkeys()
         self._sync_mcp_async()
 
@@ -86,6 +103,160 @@ class OmniPilotApp:
             self._popup_hwnd = 0
 
         self.qt_app.aboutToQuit.connect(self._shutdown)
+
+    def _register_memory_tools(self) -> None:
+        def _remember_note(note: str) -> ToolResult:
+            added = self._current_conv.add_note(note)
+            self.conversations.save(self._current_conv)
+            if added:
+                return ToolResult(ok=True, data=f"Saved to conversation memory: {note}")
+            return ToolResult(ok=True, data="Already remembered (or empty note).")
+
+        def _recall_notes() -> ToolResult:
+            return ToolResult(ok=True, data=list(self._current_conv.notes))
+
+        self.registry.register(
+            ToolSpec(
+                name="remember_note",
+                description=(
+                    "Save a short fact, user preference, contact name, file path, or workflow that worked "
+                    "into this conversation's persistent memory so it is remembered across restarts."
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {"note": {"type": "string", "description": "Short memorable fact or preference."}},
+                    "required": ["note"],
+                },
+                handler=_remember_note,
+                risk=RiskLevel.LOW,
+                category="memory",
+            )
+        )
+        self.registry.register(
+            ToolSpec(
+                name="recall_notes",
+                description="List all facts and preferences remembered in the current conversation.",
+                parameters={"type": "object", "properties": {}},
+                handler=_recall_notes,
+                risk=RiskLevel.LOW,
+                category="memory",
+            )
+        )
+
+    def _persist_current_conversation(self) -> None:
+        self._current_conv.messages = list(self.agent.history)
+        self.conversations.save(self._current_conv)
+        self._refresh_conversation_ui(replay=False)
+
+    def _refresh_conversation_ui(self, replay: bool = False) -> None:
+        summaries = self.conversations.list_summaries()
+        items = [(s.id, s.title) for s in summaries]
+        if not any(cid == self._current_conv.id for cid, _t in items):
+            items.insert(0, (self._current_conv.id, self._current_conv.title))
+        self.popup.update_conversations(items, self._current_conv.id)
+        if replay:
+            self.popup.reset_transcript()
+            if self._current_conv.notes:
+                self.popup.append_message(
+                    "tool",
+                    f"Remembered {len(self._current_conv.notes)} note(s) from this chat.",
+                    tool_name="memory",
+                )
+            for msg in self._current_conv.messages:
+                if msg.role == "user" and msg.content:
+                    self.popup.append_message("user", msg.content)
+                elif msg.role == "assistant" and msg.content:
+                    self.popup.append_message("assistant", msg.content)
+
+    def _on_conversation_selected(self, conv_id: str) -> None:
+        if self._running_agent or conv_id == self._current_conv.id:
+            return
+        loaded = self.conversations.load(conv_id)
+        if loaded is None:
+            return
+        self._current_conv = loaded
+        self.agent.set_history(loaded.messages)
+        self._pending_screenshot = None
+        self.popup.set_screen_attached(False)
+        self._refresh_conversation_ui(replay=True)
+        self.popup.set_status(f"Resumed: {loaded.title}")
+
+    def _on_new_conversation(self) -> None:
+        if self._running_agent:
+            self._on_cancel_requested()
+        self._current_conv = self.conversations.create()
+        self.agent.reset()
+        self._pending_screenshot = None
+        self.popup.set_screen_attached(False)
+        self._refresh_conversation_ui(replay=True)
+        self.popup.set_status("Started new conversation.")
+
+    def _on_delete_conversation(self) -> None:
+        if self._running_agent:
+            self._on_cancel_requested()
+        old_id = self._current_conv.id
+        self.conversations.delete(old_id)
+        self._current_conv = self.conversations.get_latest_or_create()
+        self.agent.set_history(self._current_conv.messages)
+        self._pending_screenshot = None
+        self.popup.set_screen_attached(False)
+        self._refresh_conversation_ui(replay=True)
+        self.popup.set_status("Deleted conversation.")
+
+    def _on_export_conversation(self) -> None:
+        """Export the active conversation as a clean text file and open it in Notepad."""
+        import subprocess
+        from datetime import datetime
+
+        from omnipilot.config import default_config_dir
+
+        conv = self._current_conv
+        lines: list[str] = [
+            f"OmniPilot Chat Export — {conv.title}",
+            f"Exported: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
+            "=" * 60,
+            "",
+        ]
+        if conv.notes:
+            lines.append("Remembered Notes:")
+            for n in conv.notes:
+                lines.append(f"  - {n}")
+            lines.extend(["", "-" * 60, ""])
+
+        transcript_lines = self.popup.plain_transcript()
+        if transcript_lines:
+            for entry in transcript_lines:
+                lines.append(f"{entry}\n")
+        else:
+            for msg in self.agent.history:
+                if msg.role == "user":
+                    lines.append(f"You:\n{msg.content}\n")
+                elif msg.role == "assistant":
+                    if msg.content:
+                        lines.append(f"AI:\n{msg.content}\n")
+                    for tc in msg.tool_calls:
+                        lines.append(f"  [Tool call: {tc.name} {tc.arguments}]")
+                    if msg.tool_calls:
+                        lines.append("")
+                elif msg.role == "tool":
+                    preview = msg.content[:500] + ("..." if len(msg.content) > 500 else "")
+                    lines.append(f"  [Tool result ({msg.tool_name or 'tool'}): {preview}]\n")
+
+        safe_title = "".join(ch if ch.isalnum() or ch in (" ", "-", "_") else "_" for ch in conv.title).strip()
+        safe_title = (safe_title or "chat")[:40].replace(" ", "_")
+        export_dir = default_config_dir() / "exports"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        out_path = export_dir / f"{safe_title}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        out_path.write_text("\n".join(lines), encoding="utf-8")
+
+        if sys.platform == "win32":
+            subprocess.Popen(["notepad.exe", str(out_path)])
+        self.popup.set_status(f"Exported chat to Notepad: {out_path.name}")
+
+    def _on_popup_resized(self, width: int, height: int) -> None:
+        self.config.popup_width = width
+        self.config.popup_height = height
+        save_config(self.config)
 
     def _create_agent(self) -> AgentLoop:
         provider = create_provider(self.config.current_provider())
@@ -121,6 +292,11 @@ class OmniPilotApp:
         self.popup.cancel_requested.connect(self._on_cancel_requested)
         self.popup.confirm_responded.connect(self._on_confirm_responded)
         self.popup.position_changed.connect(self._on_popup_moved)
+        self.popup.size_changed.connect(self._on_popup_resized)
+        self.popup.conversation_selected.connect(self._on_conversation_selected)
+        self.popup.new_conversation_requested.connect(self._on_new_conversation)
+        self.popup.delete_conversation_requested.connect(self._on_delete_conversation)
+        self.popup.export_conversation_requested.connect(self._on_export_conversation)
 
         # Tray signals
         self.tray.open_popup.connect(self.popup.show_centered)
@@ -163,6 +339,7 @@ class OmniPilotApp:
         self.config.active_provider = name
         save_config(self.config)
         self.agent = self._create_agent()
+        self.agent.set_history(self._current_conv.messages)
         names = list(self.config.providers.keys())
         self.popup.update_providers(names, name)
         self.tray.update_providers(names, name)
@@ -170,12 +347,15 @@ class OmniPilotApp:
 
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self.config, parent=self.popup)
+        dlg.raise_()
+        dlg.activateWindow()
         if dlg.exec():
             self.config = dlg.result_config()
             save_config(self.config)
             self.stt.config = self.config.voice
             self.tts.config = self.config.voice
             self.agent = self._create_agent()
+            self.agent.set_history(self._current_conv.messages)
             names = list(self.config.providers.keys())
             self.popup.update_providers(names, self.config.active_provider)
             self.tray.update_providers(names, self.config.active_provider)
@@ -196,6 +376,9 @@ class OmniPilotApp:
         self._pending_screenshot = None
         self.popup.set_screen_attached(False)
         self.agent.reset()
+        self._current_conv.messages = []
+        self.conversations.save(self._current_conv)
+        self._refresh_conversation_ui(replay=False)
 
     def _capture_clean_screenshot(self) -> tuple[Any, str]:
         """Hide OmniPilot briefly so it never covers the captured screen, using the cursor's monitor."""
@@ -312,6 +495,8 @@ class OmniPilotApp:
         run_id = self._run_id
         background_mode = self.config.background_mode
         popup_hwnd = self._popup_hwnd
+        self._current_conv.maybe_autotitle(text)
+        memory_notes = list(self._current_conv.notes)
         self.popup.set_busy(True)
         self.popup.append_message("user", text)
 
@@ -375,6 +560,7 @@ class OmniPilotApp:
                     images=images or None,
                     voice_mode=voice_mode,
                     background_mode=background_mode,
+                    memory_notes=memory_notes,
                     on_event=lambda evt: self.bridge.agent_event.emit(run_id, evt),
                     confirm_fn=_confirm_fn,
                 )
@@ -439,6 +625,7 @@ class OmniPilotApp:
         self._allow_medium_for_task = False
         self.popup.hide_confirmation()
         self.popup.set_busy(False)
+        self._persist_current_conversation()
         self.popup.set_status("Ready")
         if voice_mode and self.config.voice.tts_enabled:
             self.tts.speak(final_text)

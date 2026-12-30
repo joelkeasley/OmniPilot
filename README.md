@@ -43,14 +43,28 @@ pip install pyinstaller
 
 This generates both:
 - `dist\OmniPilot\OmniPilot.exe` — standalone app bundle
-- `dist\OmniPilot-Setup-0.1.2.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
+- `dist\OmniPilot-Setup-0.1.3.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
 
-## Local AI Setup
+## AI Provider Auth & Plan Compatibility
 
-- **Ollama**: Install Ollama, pull a tool-capable model (e.g. `ollama pull llama3.2` or `ollama pull qwen2.5-coder`), and select **Ollama** in OmniPilot.
+| Provider | Auth Method | Which Plans Work / Stipulations |
+|---|---|---|
+| **Ollama** | Local (no key) | Free & offline on your PC; requires a local tool-capable model (e.g. `llama3.2`, `qwen2.5-coder`). |
+| **LM Studio** | Local (no key) | Free & offline; start the local server on port `1234` and click **Refresh** in Settings. |
+| **ChatGPT (Plus / Pro Sign-In)** | Browser OAuth 2.0 + PKCE | **Paid plans only** (Plus, Pro, Business). Uses OpenAI's official `chatgpt.tokens.use.direct` plan-usage scope via the Responses API. **Free ChatGPT accounts are not eligible** for third-party plan-usage sharing. |
+| **OpenAI (ChatGPT API Key)** | `OPENAI_API_KEY` | Separate pay-as-you-go API billing at [platform.openai.com](https://platform.openai.com/api-keys). ChatGPT Plus/Pro web subscriptions do not include API credits. |
+| **Anthropic (Claude)** | `ANTHROPIC_API_KEY` | **API key only** — consumer subscription OAuth (Free/Pro/Max/Ultra) is **prohibited** in third-party apps (and scraping `~/.claude/` tokens violates ToS). **Pro ($20/mo)** has no API credits; **Max ($100/mo)** and **Ultra ($200/mo)** include monthly Platform API credits when linked in Claude Console. |
+| **Google Gemini (AI Studio)** | `GEMINI_API_KEY` | Uses Google's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`). Free-tier AI Studio keys cover models like `gemini-3.5-flash-lite` / `gemini-helium` (no card; prompts may be used for product improvement). Pro models require **Google Cloud Billing** linked in AI Studio (consumer Google AI Pro/Ultra plans are separate from API billing). |
+| **Google Antigravity** | Use Gemini API key | **Official Antigravity OAuth tokens cannot be reused or proxied in third-party apps** (ToS §6). To use Gemini models from OmniPilot alongside Antigravity, use a personal **Google AI Studio `GEMINI_API_KEY`** (free or paid) instead. |
+| **OpenRouter** | `OPENROUTER_API_KEY` | Single pay-as-you-go API key for 100+ cloud models (includes some free models). |
+
+### Local & Cloud Setup Quick Notes
+
+- **Ollama**: Pull a tool-capable model (e.g. `ollama pull llama3.2` or `ollama pull qwen2.5-coder`), then select **Ollama**.
 - **LM Studio**: Start the local server on port `1234`, load a model, select **LM Studio**, and click **Refresh** in Settings.
 - **ChatGPT Plus / Pro (no API credits needed)**: Select **ChatGPT (Plus / Pro Sign-In)** in **Settings → AI Providers**, click **Sign in with ChatGPT**, approve **"Use your ChatGPT plan"** in your browser, click **Refresh** to load your plan's models, and click **Save**.
-- **ChatGPT / OpenAI (API Key)**: Set `OPENAI_API_KEY` (or enter your key in Settings) and select **OpenAI (ChatGPT)**.
+- **Google Gemini**: Get a free or paid key at [aistudio.google.com](https://aistudio.google.com/), set `GEMINI_API_KEY` (or paste it in Settings), and select **Google Gemini (AI Studio)**.
+- **OpenAI / Anthropic / OpenRouter (API Key)**: Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY` (or paste it in Settings).
 
 ## Connecting MCP Servers
 

@@ -177,7 +177,8 @@ def test_responses_provider_request_and_model_catalog(tmp_path: Path) -> None:
     assert models == ["gpt-4o", "gpt-5"]
 
 
-def test_existing_config_gets_chatgpt_oauth_preset_and_settings_ui() -> None:
+def test_existing_config_gets_chatgpt_oauth_preset_and_settings_ui(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("APPDATA", str(tmp_path))
     old = {
         "active_provider": "LM Studio",
         "providers": {
@@ -205,4 +206,22 @@ def test_existing_config_gets_chatgpt_oauth_preset_and_settings_ui() -> None:
     dlg._on_provider_selected("ChatGPT (Plus / Pro Sign-In)")
     assert not dlg.oauth_panel.isHidden()
     assert dlg.p_api_key.isHidden()
+    assert "Free ChatGPT accounts" in dlg.provider_note_label.text()
+
+    assert "Google Gemini (AI Studio)" in cfg.providers
+    assert cfg.providers["Google Gemini (AI Studio)"].api_key_env == "GEMINI_API_KEY"
+    dlg._on_provider_selected("Google Gemini (AI Studio)")
+    assert "Antigravity" in dlg.provider_note_label.text()
+    assert dlg.oauth_panel.isHidden()
+    assert not dlg.p_api_key.isHidden()
+
+    cfg.providers["Anthropic (Claude)"] = ProviderConfig(
+        name="Anthropic (Claude)",
+        kind="anthropic",
+        base_url="https://api.anthropic.com",
+        model="claude-3-5-sonnet-latest",
+    )
+    dlg._config = cfg
+    dlg._on_provider_selected("Anthropic (Claude)")
+    assert "Max ($100/mo)" in dlg.provider_note_label.text()
     dlg.close()

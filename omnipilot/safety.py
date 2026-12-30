@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -39,8 +40,16 @@ class SafetyGuard:
     def is_blocked_command(self, command: str) -> str | None:
         lowered = command.lower().strip()
         for pattern in self.config.blocked_commands:
-            if pattern.lower() in lowered:
-                return f"Command matches blocked safety pattern: '{pattern.strip()}'"
+            pat = pattern.lower().strip()
+            if not pat:
+                continue
+            # Avoid false-positives on harmless PowerShell cmdlets like Format-List / Format-Table.
+            if pat == "format":
+                if re.search(r"(?:^|[;|&(]\s*)format(?:\.com)?\s+[a-z]:", lowered):
+                    return "Command attempts to format a disk drive."
+                continue
+            if pat in lowered:
+                return f"Command matches blocked safety pattern: '{pat}'"
         return None
 
     def evaluate(self, tool_name: str, args: dict[str, Any], base_risk: RiskLevel) -> SafetyDecision:
