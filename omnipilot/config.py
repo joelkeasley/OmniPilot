@@ -249,6 +249,15 @@ def default_providers() -> dict[str, ProviderConfig]:
             supports_vision=True,
             supports_tools=True,
         ),
+        "Perplexity": ProviderConfig(
+            name="Perplexity",
+            kind="openai_compat",
+            base_url="https://api.perplexity.ai/orchestrator/v1",
+            model="perplexity/glm-5.3",
+            api_key_env="PERPLEXITY_API_KEY",
+            supports_vision=True,
+            supports_tools=True,
+        ),
         "OpenRouter": ProviderConfig(
             name="OpenRouter",
             kind="openai_compat",
@@ -301,6 +310,11 @@ def provider_tier_note(name: str, kind: str) -> str:
             "Free-tier keys cover models like gemini-3.5-flash-lite / gemini-helium (prompts may be used for product improvement); "
             "Pro models require Google Cloud Billing linked in AI Studio (consumer Google AI Pro/Ultra plans are separate from API billing). "
             "Antigravity OAuth tokens cannot be reused or proxied in third-party apps (ToS §6)."
+        ),
+        "Perplexity": (
+            "API key only (PERPLEXITY_API_KEY from the Perplexity API Console). "
+            "Uses Perplexity's OpenAI-compatible Orchestrator API (/orchestrator/v1); click Refresh to browse all models. "
+            "Consumer Perplexity Pro / Max subscriptions do not include API credits — prepaid API billing is separate."
         ),
         "OpenRouter": "API key only: Pay-as-you-go access to 100+ cloud models (includes some free models).",
         "Custom OpenAI-Compatible": "Any OpenAI /v1/chat/completions-compatible server (vLLM, Groq, llama.cpp, Together, etc.).",

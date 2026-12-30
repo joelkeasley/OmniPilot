@@ -45,7 +45,7 @@ pip install pyinstaller
 
 This generates both:
 - `dist\OmniPilot\OmniPilot.exe` — standalone app bundle
-- `dist\OmniPilot-Setup-0.2.1.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
+- `dist\OmniPilot-Setup-0.2.2.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
 
 ## AI Provider Auth & Plan Compatibility
 
@@ -58,6 +58,7 @@ This generates both:
 | **Anthropic (Claude)** | `ANTHROPIC_API_KEY` | **API key only** — consumer subscription OAuth (Free/Pro/Max/Ultra) is **prohibited** in third-party apps (and scraping `~/.claude/` tokens violates ToS). **Pro ($20/mo)** has no API credits; **Max ($100/mo)** and **Ultra ($200/mo)** include monthly Platform API credits when linked in Claude Console. |
 | **Google Gemini (AI Studio)** | `GEMINI_API_KEY` | Uses Google's OpenAI-compatible endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`). Free-tier AI Studio keys cover models like `gemini-3.5-flash-lite` / `gemini-helium` (no card; prompts may be used for product improvement). Pro models require **Google Cloud Billing** linked in AI Studio (consumer Google AI Pro/Ultra plans are separate from API billing). |
 | **Google Antigravity** | Use Gemini API key | **Official Antigravity OAuth tokens cannot be reused or proxied in third-party apps** (ToS §6). To use Gemini models from OmniPilot alongside Antigravity, use a personal **Google AI Studio `GEMINI_API_KEY`** (free or paid) instead. |
+| **Perplexity** | `PERPLEXITY_API_KEY` | Uses Perplexity's OpenAI-compatible Orchestrator API (`https://api.perplexity.ai/orchestrator/v1`); click **Refresh** to load all catalog models (`provider/model`). **API key only** — consumer Perplexity Pro/Max subscriptions do not include API credits (prepaid API billing is separate). |
 | **OpenRouter** | `OPENROUTER_API_KEY` | Single pay-as-you-go API key for 100+ cloud models (includes some free models). |
 
 ### Local & Cloud Setup Quick Notes
@@ -66,7 +67,7 @@ This generates both:
 - **LM Studio**: Start the local server on port `1234`, load a model, select **LM Studio**, and click **Refresh** in Settings.
 - **ChatGPT Plus / Pro (no API credits needed)**: Select **ChatGPT (Plus / Pro Sign-In)** in **Settings → AI Providers**, click **Sign in with ChatGPT**, approve **"Use your ChatGPT plan"** in your browser, click **Refresh** to load your plan's models, and click **Save**.
 - **Google Gemini**: Get a free or paid key at [aistudio.google.com](https://aistudio.google.com/), set `GEMINI_API_KEY` (or paste it in Settings), and select **Google Gemini (AI Studio)**.
-- **OpenAI / Anthropic / OpenRouter (API Key)**: Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY` (or paste it in Settings).
+- **OpenAI / Anthropic / Perplexity / OpenRouter (API Key)**: Set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `PERPLEXITY_API_KEY`, or `OPENROUTER_API_KEY` (or paste it in Settings).
 
 ## Connecting MCP Servers
 

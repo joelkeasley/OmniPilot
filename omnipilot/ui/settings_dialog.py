@@ -713,7 +713,7 @@ class SettingsDialog(QDialog):
 
             <h3 style="color:#93C5FD;">Top Header Buttons</h3>
             <ul>
-              <li><b>Provider Dropdown</b> — Quickly switch between Ollama, LM Studio, ChatGPT (Plus/Pro Sign-In), OpenAI API, Google Gemini, Anthropic Claude, OpenRouter, or a custom server.</li>
+              <li><b>Provider Dropdown</b> — Quickly switch between Ollama, LM Studio, ChatGPT (Plus/Pro Sign-In), OpenAI API, Google Gemini, Anthropic Claude, Perplexity, OpenRouter, or a custom server.</li>
               <li><b>Team (Team ✓)</b> — Multi-model mode. Splits complex tasks across your configured <i>Planner</i>, <i>Executor</i>, and <i>Vision Specialist</i> (set under <b>Team Roles</b>). Leave off for fast single-model commands.</li>
               <li><b>BG (BG ✓)</b> — Background mode. Tells the AI to prefer tools that don't move your real mouse or steal window focus (PowerShell, files, <code>ui_invoke_element</code>, <code>bg_click</code>, <code>bg_send_text</code>).</li>
               <li><b>Screen (Screen ✓)</b> — One-shot screenshot capture. Briefly hides OmniPilot, captures the monitor under your cursor, and attaches the image to your <i>next</i> message only (click again to remove).</li>
@@ -768,7 +768,7 @@ class SettingsDialog(QDialog):
             <ul>
               <li><b>LM Studio stops early:</b> Increase the model's Context Length (16k–32k) in LM Studio and bump <b>Max Agent Steps</b> under <b>Safety</b>.</li>
               <li><b>ChatGPT Plus / Pro Sign-In:</b> Paid plans only (Plus/Pro/Business); Free accounts don't support third-party plan-usage OAuth.</li>
-              <li><b>Claude &amp; Antigravity:</b> Neither allows consumer OAuth reuse in third-party apps. Use an <code>ANTHROPIC_API_KEY</code> for Claude or a <code>GEMINI_API_KEY</code> from Google AI Studio for Gemini (<code>gemini-3.5-flash-lite</code> / <code>gemini-helium</code> work on free-tier AI Studio keys).</li>
+              <li><b>Claude, Perplexity &amp; Antigravity:</b> Use an <code>ANTHROPIC_API_KEY</code> for Claude, a <code>PERPLEXITY_API_KEY</code> for Perplexity (Pro/Max subscriptions don't include API credits), or a <code>GEMINI_API_KEY</code> from Google AI Studio for Gemini (<code>gemini-3.5-flash-lite</code> / <code>gemini-helium</code> work on free-tier AI Studio keys). Consumer OAuth reuse is prohibited for Claude &amp; Antigravity.</li>
             </ul>
             """
         )

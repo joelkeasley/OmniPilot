@@ -121,3 +121,23 @@ def test_anthropic_provider_chat_and_tool_use() -> None:
     assert resp.content == "Opening site."
     assert resp.tool_calls[0].name == "open_url"
     assert resp.tool_calls[0].arguments == {"url": "https://example.com"}
+
+
+def test_perplexity_preset_detection_and_tier_note(monkeypatch) -> None:
+    from omnipilot.config import AppConfig, provider_tier_note
+    from omnipilot.providers.detector import detect_provider_status
+
+    cfg = AppConfig.from_dict({"active_provider": "Ollama", "providers": {}})
+    assert "Perplexity" in cfg.providers
+    pplx = cfg.providers["Perplexity"]
+    assert pplx.kind == "openai_compat"
+    assert pplx.base_url == "https://api.perplexity.ai/orchestrator/v1"
+    assert pplx.api_key_env == "PERPLEXITY_API_KEY"
+    assert "prepaid API billing" in provider_tier_note("Perplexity", "openai_compat")
+
+    monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
+    assert detect_provider_status(pplx).state == "missing"
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "pplx-test")
+    st = detect_provider_status(pplx)
+    assert st.state == "ready"
+    assert "PERPLEXITY_API_KEY" in st.detail
