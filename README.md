@@ -45,7 +45,7 @@ pip install pyinstaller
 
 This generates both:
 - `dist\OmniPilot\OmniPilot.exe` — standalone app bundle
-- `dist\OmniPilot-Setup-0.2.3.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
+- `dist\OmniPilot-Setup-0.2.4.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
 
 ## AI Provider Auth & Plan Compatibility
 

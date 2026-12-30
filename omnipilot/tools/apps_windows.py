@@ -111,9 +111,9 @@ def _force_foreground(hwnd: int) -> None:
         return
 
     if win32gui.IsIconic(hwnd):
-        win32gui.ShowWindowAsync(hwnd, win32con.SW_RESTORE)
+        user32.ShowWindowAsync(hwnd, win32con.SW_RESTORE)
     else:
-        win32gui.ShowWindowAsync(hwnd, win32con.SW_SHOW)
+        user32.ShowWindowAsync(hwnd, win32con.SW_SHOW)
 
     fg_hwnd = win32gui.GetForegroundWindow()
     if fg_hwnd == hwnd:

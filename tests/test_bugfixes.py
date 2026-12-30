@@ -284,10 +284,42 @@ def test_bg_button_nofocus_and_state_and_no_attachthreadinput() -> None:
     assert emitted == []
     popup.close()
 
-    # Confirm deadlock-prone AttachThreadInput call was removed from _force_foreground.
+    # Confirm deadlock-prone AttachThreadInput call was removed from _force_foreground,
+    # and ShowWindowAsync is invoked via user32 (not win32gui, which lacks it).
     src = Path(__file__).resolve().parent.parent / "omnipilot" / "tools" / "apps_windows.py"
     code = src.read_text(encoding="utf-8")
     assert "user32.AttachThreadInput" not in code
+    assert "win32gui.ShowWindowAsync" not in code
+    assert "user32.ShowWindowAsync" in code
+
+
+def test_force_foreground_uses_user32_show_window_async() -> None:
+    import sys
+    import types
+    from unittest.mock import MagicMock
+
+    from omnipilot.tools.apps_windows import _force_foreground
+
+    fake_win32gui = types.SimpleNamespace(
+        IsWindow=lambda _h: True,
+        IsIconic=lambda _h: True,
+        GetForegroundWindow=lambda: 999,
+        BringWindowToTop=MagicMock(),
+        SetForegroundWindow=MagicMock(),
+    )
+    fake_win32con = types.SimpleNamespace(SW_RESTORE=9, SW_SHOW=5)
+    fake_user32 = MagicMock()
+
+    with (
+        patch.dict(sys.modules, {"win32gui": fake_win32gui, "win32con": fake_win32con}),
+        patch("ctypes.windll", types.SimpleNamespace(user32=fake_user32)),
+    ):
+        _force_foreground(12345)
+
+    fake_user32.ShowWindowAsync.assert_called_once_with(12345, 9)
+    fake_user32.AllowSetForegroundWindow.assert_called_once_with(0xFFFFFFFF)
+    fake_win32gui.BringWindowToTop.assert_called_once_with(12345)
+    fake_win32gui.SetForegroundWindow.assert_called_once_with(12345)
 
 
 def test_screenshot_not_resent_on_followup_turn(tmp_path) -> None:
