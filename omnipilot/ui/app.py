@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import sys
 import threading
+import webbrowser
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
 
 from omnipilot.agent.conversations import Conversation, ConversationStore
 from omnipilot.agent.loop import AgentEvent, AgentLoop
@@ -23,7 +24,9 @@ from omnipilot.tools.mcp_client import MCPManager
 from omnipilot.tools.vision import capture_screen_attachment
 from omnipilot.ui.popup import PopupWindow
 from omnipilot.ui.settings_dialog import SettingsDialog
+from omnipilot.ui.theme import DARK_QSS
 from omnipilot.ui.tray import OmniTray
+from omnipilot.updater import UpdateInfo, check_for_update, download_update, launch_installer
 from omnipilot.voice.stt import LocalWhisperSTT
 from omnipilot.voice.tts import LocalTTS
 
@@ -39,6 +42,9 @@ class _Bridge(QObject):
     confirm_request = Signal(int, str, object, str, str)  # (run_id, tool, args, risk, reason)
     status_update = Signal(str)
     voice_transcribed = Signal(bool, str)
+    update_check_result = Signal(object, str, bool)  # (UpdateInfo | None, msg, manual)
+    update_download_progress = Signal(int, int)
+    update_download_done = Signal(bool, str)  # (ok, path_or_error)
 
 
 class OmniPilotApp:
@@ -71,6 +77,7 @@ class OmniPilotApp:
         self._run_id = 0
         self._popup_hwnd = 0
         self._active_orchestrator: TeamOrchestrator | None = None
+        self._download_dialog: QProgressDialog | None = None
 
         provider_names = list(self.config.providers.keys())
         initial_pos = (
@@ -105,6 +112,9 @@ class OmniPilotApp:
             self._popup_hwnd = int(self.popup.winId())
         except Exception:
             self._popup_hwnd = 0
+
+        if self.config.auto_check_updates:
+            QTimer.singleShot(3000, lambda: self._check_for_updates(manual=False))
 
         self.qt_app.aboutToQuit.connect(self._shutdown)
 
@@ -282,6 +292,9 @@ class OmniPilotApp:
         self.bridge.confirm_request.connect(self._on_confirm_request)
         self.bridge.status_update.connect(self.popup.set_status)
         self.bridge.voice_transcribed.connect(self._on_voice_transcribed)
+        self.bridge.update_check_result.connect(self._on_update_check_result)
+        self.bridge.update_download_progress.connect(self._on_update_download_progress)
+        self.bridge.update_download_done.connect(self._on_update_download_done)
 
         # Popup signals
         self.popup.send_requested.connect(
@@ -308,6 +321,7 @@ class OmniPilotApp:
         self.tray.toggle_voice.connect(self._toggle_voice)
         self.tray.screenshot_chat.connect(self._screenshot_chat)
         self.tray.provider_selected.connect(self._switch_provider)
+        self.tray.check_updates.connect(lambda: self._check_for_updates(manual=True))
         self.tray.open_settings.connect(self._open_settings)
         self.tray.quit_requested.connect(self.qt_app.quit)
 
@@ -352,6 +366,7 @@ class OmniPilotApp:
 
     def _open_settings(self) -> None:
         dlg = SettingsDialog(self.config, parent=self.popup)
+        dlg.install_update_requested.connect(self._prompt_install_update)
         dlg.raise_()
         dlg.activateWindow()
         if dlg.exec():
@@ -691,6 +706,101 @@ class OmniPilotApp:
         self.popup.set_status("Ready")
         if voice_mode and self.config.voice.tts_enabled:
             self.tts.speak(final_text)
+
+    def _check_for_updates(self, manual: bool = False) -> None:
+        if manual:
+            self.popup.set_status("Checking GitHub for updates...")
+
+        def _worker() -> None:
+            info, msg = check_for_update()
+            self.bridge.update_check_result.emit(info, msg, manual)
+
+        threading.Thread(target=_worker, daemon=True, name="omnipilot-updater").start()
+
+    def _on_update_check_result(self, info: object, msg: str, manual: bool) -> None:
+        if isinstance(info, UpdateInfo):
+            self._prompt_install_update(info)
+        elif manual:
+            box = QMessageBox(self.popup)
+            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            box.setWindowTitle("OmniPilot Updates")
+            box.setText(msg)
+            box.exec()
+
+    def _prompt_install_update(self, info: UpdateInfo) -> None:
+        size_mb = f" ({info.size_bytes / (1024 * 1024):.1f} MB)" if info.size_bytes else ""
+        notes_preview = (info.notes[:450] + "...") if len(info.notes) > 450 else info.notes
+        box = QMessageBox(self.popup)
+        box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        box.setWindowTitle(f"Update Available — {info.title}")
+        box.setText(f"A new version of OmniPilot ({info.tag}) is available{size_mb}.\n\n{notes_preview}")
+        btn_install = box.addButton("Download && Install", QMessageBox.ButtonRole.AcceptRole)
+        btn_web = box.addButton("View on GitHub", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_install)
+        box.exec()
+
+        clicked = box.clickedButton()
+        if clicked == btn_web:
+            webbrowser.open(info.html_url)
+            return
+        if clicked == btn_install:
+            self._start_update_download(info)
+
+    def _start_update_download(self, info: UpdateInfo) -> None:
+        dlg = QProgressDialog(f"Downloading {info.installer_name}...", "Cancel", 0, 100, self.popup)
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        dlg.setWindowTitle(f"Updating to {info.tag}")
+        dlg.setAutoClose(False)
+        dlg.setCancelButton(None)
+        dlg.setValue(0)
+        dlg.show()
+        self._download_dialog = dlg
+
+        def _worker() -> None:
+            try:
+                path = download_update(
+                    info,
+                    on_progress=lambda got, total: self.bridge.update_download_progress.emit(got, total),
+                )
+                self.bridge.update_download_done.emit(True, str(path))
+            except Exception as exc:
+                self.bridge.update_download_done.emit(False, str(exc))
+
+        threading.Thread(target=_worker, daemon=True, name="omnipilot-update-dl").start()
+
+    def _on_update_download_progress(self, downloaded: int, total: int) -> None:
+        if self._download_dialog is None:
+            return
+        if total > 0:
+            pct = min(100, int(downloaded * 100 / total))
+            self._download_dialog.setValue(pct)
+            self._download_dialog.setLabelText(
+                f"Downloading update... {downloaded / (1024 * 1024):.1f} / {total / (1024 * 1024):.1f} MB"
+            )
+
+    def _on_update_download_done(self, ok: bool, payload: str) -> None:
+        if self._download_dialog is not None:
+            self._download_dialog.close()
+            self._download_dialog = None
+        if not ok:
+            box = QMessageBox(self.popup)
+            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            box.setWindowTitle("Update Download Failed")
+            box.setText(f"Could not download update:\n{payload}")
+            box.exec()
+            return
+        try:
+            from pathlib import Path
+
+            launch_installer(Path(payload))
+            self.qt_app.quit()
+        except Exception as exc:
+            box = QMessageBox(self.popup)
+            box.setWindowFlags(box.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            box.setWindowTitle("Update Launch Failed")
+            box.setText(f"Downloaded installer to:\n{payload}\n\nPlease run it manually.\nError: {exc}")
+            box.exec()
 
     def _shutdown(self) -> None:
         self.hotkeys.stop()

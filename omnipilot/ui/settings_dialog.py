@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from omnipilot import __version__
 from omnipilot.config import AppConfig, MCPServerConfig, ProviderConfig, provider_tier_note
 from omnipilot.hotkeys import check_hotkey_availability, split_hotkey
 from omnipilot.providers.base import ChatMessage
@@ -38,6 +39,7 @@ from omnipilot.providers.chatgpt_oauth import ChatGPTOAuthManager
 from omnipilot.providers.detector import ProviderStatus, detect_all_providers
 from omnipilot.providers.registry import create_provider
 from omnipilot.ui.theme import DARK_QSS
+from omnipilot.updater import check_for_update
 from omnipilot.voice.stt import list_input_devices
 
 
@@ -47,6 +49,8 @@ class SettingsDialog(QDialog):
     _oauth_finished = Signal(bool, str)
     _detection_finished = Signal(object, object)  # (statuses_dict, companion_apps_list)
     _model_test_finished = Signal(bool, str, float)  # (ok, detail, elapsed_sec)
+    _update_check_finished = Signal(object, str)  # (UpdateInfo | None, status_msg)
+    install_update_requested = Signal(object)  # UpdateInfo
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -62,6 +66,7 @@ class SettingsDialog(QDialog):
         self._oauth_finished.connect(self._on_oauth_finished)
         self._detection_finished.connect(self._on_detection_finished)
         self._model_test_finished.connect(self._on_model_test_finished)
+        self._update_check_finished.connect(self._on_update_check_finished)
 
         main_layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -674,6 +679,27 @@ class SettingsDialog(QDialog):
     def _build_help_tab(self) -> None:
         tab = QWidget()
         layout = QVBoxLayout(tab)
+
+        update_row = QHBoxLayout()
+        self.version_label = QLabel(f"OmniPilot v{__version__}")
+        self.version_label.setStyleSheet("font-weight: 600; color: #A5B4FC;")
+        self.auto_update_cb = QCheckBox("Check for updates on startup")
+        self.auto_update_cb.setChecked(self._config.auto_check_updates)
+        self.check_update_btn = QPushButton("Check for Updates")
+        self.check_update_btn.clicked.connect(self._run_update_check)
+        update_row.addWidget(self.version_label)
+        update_row.addSpacing(12)
+        update_row.addWidget(self.auto_update_cb)
+        update_row.addStretch(1)
+        update_row.addWidget(self.check_update_btn)
+        layout.addLayout(update_row)
+
+        self.update_status_label = QLabel("")
+        self.update_status_label.setWordWrap(True)
+        self.update_status_label.setStyleSheet("font-size: 12px; color: #94A3B8;")
+        self.update_status_label.hide()
+        layout.addWidget(self.update_status_label)
+
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)
         browser.setStyleSheet(
@@ -749,8 +775,31 @@ class SettingsDialog(QDialog):
         layout.addWidget(browser)
         self.tabs.addTab(tab, "Help")
 
+    def _run_update_check(self) -> None:
+        self.check_update_btn.setEnabled(False)
+        self.update_status_label.setText("Checking GitHub Releases...")
+        self.update_status_label.setStyleSheet("font-size: 12px; color: #A5B4FC;")
+        self.update_status_label.show()
+
+        def _worker() -> None:
+            info, msg = check_for_update()
+            self._update_check_finished.emit(info, msg)
+
+        threading.Thread(target=_worker, daemon=True, name="omnipilot-update-check").start()
+
+    def _on_update_check_finished(self, info: object, msg: str) -> None:
+        self.check_update_btn.setEnabled(True)
+        if info is not None:
+            self.update_status_label.setText(f"● {msg}")
+            self.update_status_label.setStyleSheet("font-size: 12px; color: #34D399; font-weight: 600;")
+            self.install_update_requested.emit(info)
+        else:
+            self.update_status_label.setText(msg)
+            self.update_status_label.setStyleSheet("font-size: 12px; color: #CBD5E1;")
+
     def _on_save(self) -> None:
         self._stash_provider_fields()
+        self._config.auto_check_updates = self.auto_update_cb.isChecked()
         self._config.team.enabled = self.t_enabled.isChecked()
         self._config.team.planner_provider = str(self.t_planner.currentData() or "")
         self._config.team.executor_provider = str(self.t_executor.currentData() or "")

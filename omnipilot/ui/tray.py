@@ -30,6 +30,7 @@ class OmniTray(QSystemTrayIcon):
     toggle_voice = Signal()
     screenshot_chat = Signal()
     provider_selected = Signal(str)
+    check_updates = Signal()
     open_settings = Signal()
     quit_requested = Signal()
 
@@ -67,6 +68,10 @@ class OmniTray(QSystemTrayIcon):
             prov_menu.addAction(act)
 
         self._menu.addSeparator()
+
+        act_update = QAction("Check for Updates...", self._menu)
+        act_update.triggered.connect(self.check_updates.emit)
+        self._menu.addAction(act_update)
 
         act_settings = QAction("Settings...", self._menu)
         act_settings.triggered.connect(self.open_settings.emit)

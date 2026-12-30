@@ -120,6 +120,7 @@ class AppConfig:
     mcp_servers: list[MCPServerConfig] = field(default_factory=list)
     include_screen_context: bool = False
     background_mode: bool = False
+    auto_check_updates: bool = True
     start_minimized: bool = False
     browser_headless: bool = False
     popup_x: int | None = None
@@ -149,6 +150,7 @@ class AppConfig:
             "mcp_servers": [asdict(s) for s in self.mcp_servers],
             "include_screen_context": self.include_screen_context,
             "background_mode": self.background_mode,
+            "auto_check_updates": self.auto_check_updates,
             "start_minimized": self.start_minimized,
             "browser_headless": self.browser_headless,
             "popup_x": self.popup_x,
@@ -189,6 +191,7 @@ class AppConfig:
             mcp_servers=mcp_servers,
             include_screen_context=bool(data.get("include_screen_context", False)),
             background_mode=bool(data.get("background_mode", False)),
+            auto_check_updates=bool(data.get("auto_check_updates", True)),
             start_minimized=bool(data.get("start_minimized", False)),
             browser_headless=bool(data.get("browser_headless", False)),
             popup_x=data.get("popup_x"),
