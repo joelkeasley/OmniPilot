@@ -17,6 +17,8 @@ A Windows-first desktop AI controller that lets your favorite AI (**Ollama**, **
   - **Multi-Monitor Vision**: `list_monitors` and `take_screenshot(window_title=...)` with coordinate grid overlays and automatic `from_screenshot` coordinate mapping.
   - **Browser & MCP Plugins**: Built-in URL open/search/fetch tools plus a live **MCP stdio client** to connect external MCP servers from Settings.
 - **Safety & Audit Log**: Configurable confirmation modes (`confirm_risky`, `always_ask`, `auto_low_medium`, `trust_all`), inline **Allow Once / Allow for This Task / Deny** confirmation banner, hard-blocked destructive shell patterns, and JSONL audit logging in `%APPDATA%\OmniPilot\audit.jsonl`.
+- **Multi-Model Teamwork (`Team` mode)**: Assign **Planner**, **Executor**, and **Vision Specialist** roles under **Settings → Team Roles** to split complex tasks across multiple models (e.g., cloud planner + local executor), with automatic handoffs and verification.
+- **Persistent Conversations, Help & Hotkey Picker**: Auto-saved chats (`+ New`, `Export` to Notepad including errors, `Del`), per-conversation learned memory (`remember_note`), dropdown hotkey pickers with conflict detection, and a built-in **Help** tab defining every button and control.
 
 ## Quick Start (From Source)
 
@@ -43,7 +45,7 @@ pip install pyinstaller
 
 This generates both:
 - `dist\OmniPilot\OmniPilot.exe` — standalone app bundle
-- `dist\OmniPilot-Setup-0.1.3.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
+- `dist\OmniPilot-Setup-0.2.0.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
 
 ## AI Provider Auth & Plan Compatibility
 

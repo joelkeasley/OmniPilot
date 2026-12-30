@@ -24,6 +24,38 @@ def test_parse_hotkey_variants() -> None:
         parse_hotkey("Ctrl+Shift")
 
 
+def test_split_guess_and_help_tab_and_hotkey_pickers(tmp_path: Path, monkeypatch) -> None:
+    import os
+    from unittest.mock import patch
+
+    from omnipilot.config import AppConfig
+    from omnipilot.hotkeys import check_hotkey_availability, guess_hotkey_owner, split_hotkey
+
+    assert split_hotkey("Ctrl+Win+Space") == ("Win+Ctrl", "Space")
+    assert "Snipping Tool" in guess_hotkey_owner("Win+Shift+S")
+    assert "Task Manager" in guess_hotkey_owner("Ctrl+Shift+Esc")
+    ok, msg = check_hotkey_availability("Win+Ctrl+Space", ignore_specs={"Ctrl+Win+Space"})
+    assert ok and "OmniPilot" in msg
+
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+
+    from omnipilot.ui.settings_dialog import SettingsDialog
+
+    app = QApplication.instance() or QApplication([])
+    _ = app
+    with patch("omnipilot.ui.settings_dialog.detect_all_providers", return_value=({}, [])):
+        dlg = SettingsDialog(AppConfig())
+
+    assert dlg.hk_popup_mod.currentText() == "Ctrl"
+    assert dlg.hk_popup_key.currentText() == "Space"
+    tab_titles = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
+    assert "Team Roles" in tab_titles
+    assert "Help" in tab_titles
+    dlg.close()
+
+
 def test_mcp_stdio_manager_discovers_and_calls_tool(tmp_path: Path) -> None:
     server_script = tmp_path / "mock_mcp.py"
     server_script.write_text(

@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for OmniPilot Windows Installer
 #define MyAppName "OmniPilot"
-#define MyAppVersion "0.1.3"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "OmniPilot"
 #define MyAppExeName "OmniPilot.exe"
 

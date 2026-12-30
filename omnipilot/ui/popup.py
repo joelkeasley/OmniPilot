@@ -44,6 +44,7 @@ class PopupWindow(QWidget):
     send_requested = Signal(str, bool)  # (prompt_text, include_screenshot)
     screen_toggled = Signal(bool)
     background_toggled = Signal(bool)
+    team_toggled = Signal(bool)
     mic_toggled = Signal()
     provider_changed = Signal(str)
     settings_requested = Signal()
@@ -117,6 +118,14 @@ class PopupWindow(QWidget):
         h_layout.addWidget(self.provider_combo)
 
         h_layout.addStretch(1)
+
+        self.team_btn = QPushButton("Team")
+        self.team_btn.setObjectName("IconBtn")
+        self.team_btn.setCheckable(True)
+        self.team_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.team_btn.setToolTip("Multi-model Team mode: split complex tasks across Planner, Executor, and Vision roles")
+        self.team_btn.clicked.connect(self.team_toggled.emit)
+        h_layout.addWidget(self.team_btn)
 
         self.bg_btn = QPushButton("BG")
         self.bg_btn.setObjectName("IconBtn")
@@ -345,6 +354,10 @@ class PopupWindow(QWidget):
         self.mic_btn.setText("Stop" if recording else "Mic")
         self.mic_btn.style().unpolish(self.mic_btn)
         self.mic_btn.style().polish(self.mic_btn)
+
+    def set_team_mode(self, enabled: bool) -> None:
+        self.team_btn.setChecked(enabled)
+        self.team_btn.setText("Team ✓" if enabled else "Team")
 
     def set_background_mode(self, enabled: bool) -> None:
         self.bg_btn.setChecked(enabled)

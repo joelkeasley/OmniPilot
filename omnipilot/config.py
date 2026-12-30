@@ -98,12 +98,25 @@ class SafetyConfig:
 
 
 @dataclass
+class TeamConfig:
+    """Multi-model role routing for splitting complex tasks across providers."""
+
+    enabled: bool = False
+    planner_provider: str = ""  # Empty = use active provider
+    executor_provider: str = ""  # Empty = use active provider
+    vision_provider: str = ""  # Empty = use active provider
+    max_subtasks: int = 6
+    verify_result: bool = True
+
+
+@dataclass
 class AppConfig:
     active_provider: str = "Ollama"
     providers: dict[str, ProviderConfig] = field(default_factory=dict)
     hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     safety: SafetyConfig = field(default_factory=SafetyConfig)
+    team: TeamConfig = field(default_factory=TeamConfig)
     mcp_servers: list[MCPServerConfig] = field(default_factory=list)
     include_screen_context: bool = False
     background_mode: bool = False
@@ -132,6 +145,7 @@ class AppConfig:
             "hotkeys": asdict(self.hotkeys),
             "voice": asdict(self.voice),
             "safety": asdict(self.safety),
+            "team": asdict(self.team),
             "mcp_servers": [asdict(s) for s in self.mcp_servers],
             "include_screen_context": self.include_screen_context,
             "background_mode": self.background_mode,
@@ -159,6 +173,7 @@ class AppConfig:
         hotkeys = HotkeyConfig(**(data.get("hotkeys") or {}))
         voice = VoiceConfig(**(data.get("voice") or {}))
         safety = SafetyConfig(**(data.get("safety") or {}))
+        team = TeamConfig(**(data.get("team") or {}))
         mcp_servers = [
             MCPServerConfig(**srv)
             for srv in (data.get("mcp_servers") or [])
@@ -170,6 +185,7 @@ class AppConfig:
             hotkeys=hotkeys,
             voice=voice,
             safety=safety,
+            team=team,
             mcp_servers=mcp_servers,
             include_screen_context=bool(data.get("include_screen_context", False)),
             background_mode=bool(data.get("background_mode", False)),

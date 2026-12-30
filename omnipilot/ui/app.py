@@ -11,8 +11,10 @@ from PySide6.QtWidgets import QApplication
 
 from omnipilot.agent.conversations import Conversation, ConversationStore
 from omnipilot.agent.loop import AgentEvent, AgentLoop
+from omnipilot.agent.orchestrator import TeamOrchestrator
 from omnipilot.config import AppConfig, load_config, save_config
 from omnipilot.hotkeys import GlobalHotkeyManager
+from omnipilot.providers.base import ChatMessage
 from omnipilot.providers.registry import create_provider
 from omnipilot.safety import RiskLevel, SafetyGuard
 from omnipilot.tools import build_default_registry
@@ -68,6 +70,7 @@ class OmniPilotApp:
         self._running_agent = False
         self._run_id = 0
         self._popup_hwnd = 0
+        self._active_orchestrator: TeamOrchestrator | None = None
 
         provider_names = list(self.config.providers.keys())
         initial_pos = (
@@ -87,6 +90,7 @@ class OmniPilotApp:
             initial_size=initial_size,
         )
         self.popup.set_background_mode(self.config.background_mode)
+        self.popup.set_team_mode(self.config.team.enabled)
         self.tray = OmniTray(provider_names, self.config.active_provider)
 
         self._wire_signals()
@@ -285,6 +289,7 @@ class OmniPilotApp:
         )
         self.popup.screen_toggled.connect(self._on_screen_toggled)
         self.popup.background_toggled.connect(self._on_background_toggled)
+        self.popup.team_toggled.connect(self._on_team_toggled)
         self.popup.mic_toggled.connect(self._toggle_voice)
         self.popup.provider_changed.connect(self._switch_provider)
         self.popup.settings_requested.connect(self._open_settings)
@@ -358,9 +363,44 @@ class OmniPilotApp:
             self.agent.set_history(self._current_conv.messages)
             names = list(self.config.providers.keys())
             self.popup.update_providers(names, self.config.active_provider)
+            self.popup.set_team_mode(self.config.team.enabled)
             self.tray.update_providers(names, self.config.active_provider)
             self._register_hotkeys()
             self._sync_mcp_async()
+
+    def _on_team_toggled(self, enabled: bool) -> None:
+        self.config.team.enabled = enabled
+        self.popup.set_team_mode(enabled)
+        save_config(self.config)
+        if enabled:
+            p = self.config.team.planner_provider or self.config.active_provider
+            e = self.config.team.executor_provider or self.config.active_provider
+            self.popup.set_status(f"Team mode ON — Planner: {p} · Executor: {e}")
+        else:
+            self.popup.set_status(f"Single-model mode ({self.config.active_provider}).")
+
+    def _build_orchestrator(self) -> TeamOrchestrator:
+        def _resolve(name: str):
+            key = name if name and name in self.config.providers else self.config.active_provider
+            cfg = self.config.providers[key]
+            return create_provider(cfg), f"{key}"
+
+        planner_p, planner_l = _resolve(self.config.team.planner_provider)
+        exec_p, exec_l = _resolve(self.config.team.executor_provider)
+        vision_p, vision_l = _resolve(self.config.team.vision_provider)
+        return TeamOrchestrator(
+            planner_provider=planner_p,
+            planner_label=planner_l,
+            executor_provider=exec_p,
+            executor_label=exec_l,
+            vision_provider=vision_p,
+            vision_label=vision_l,
+            registry=self.registry,
+            safety=self.safety,
+            max_subtasks=self.config.team.max_subtasks,
+            max_subtask_steps=max(6, min(self.config.safety.max_agent_steps, 15)),
+            verify_result=self.config.team.verify_result,
+        )
 
     def _on_background_toggled(self, enabled: bool) -> None:
         self.config.background_mode = enabled
@@ -552,22 +592,42 @@ class OmniPilotApp:
                     pass
             return approved
 
+        use_team = self.config.team.enabled
+        orchestrator = self._build_orchestrator() if use_team else None
+        self._active_orchestrator = orchestrator
+
         def _worker() -> None:
             final = "Cancelled."
             try:
-                final = self.agent.run(
-                    text,
-                    images=images or None,
-                    voice_mode=voice_mode,
-                    background_mode=background_mode,
-                    memory_notes=memory_notes,
-                    on_event=lambda evt: self.bridge.agent_event.emit(run_id, evt),
-                    confirm_fn=_confirm_fn,
-                )
+                if orchestrator is not None:
+                    final = orchestrator.run(
+                        text,
+                        images=images or None,
+                        voice_mode=voice_mode,
+                        background_mode=background_mode,
+                        memory_notes=memory_notes,
+                        on_event=lambda evt: self.bridge.agent_event.emit(run_id, evt),
+                        confirm_fn=_confirm_fn,
+                    )
+                    # Record concise turn summary into conversation history for follow-ups & persistence.
+                    hist_user = f"{text}\n[Screenshot was attached for this turn.]" if images else text
+                    self.agent.history.append(ChatMessage(role="user", content=hist_user))
+                    self.agent.history.append(ChatMessage(role="assistant", content=final))
+                else:
+                    final = self.agent.run(
+                        text,
+                        images=images or None,
+                        voice_mode=voice_mode,
+                        background_mode=background_mode,
+                        memory_notes=memory_notes,
+                        on_event=lambda evt: self.bridge.agent_event.emit(run_id, evt),
+                        confirm_fn=_confirm_fn,
+                    )
             except Exception as exc:
                 final = f"Error: {exc}"
                 self.bridge.agent_event.emit(run_id, AgentEvent(kind="error", text=final))
             finally:
+                self._active_orchestrator = None
                 self.bridge.agent_done.emit(run_id, final, voice_mode)
 
         threading.Thread(target=_worker, daemon=True, name="omnipilot-agent").start()
@@ -583,6 +643,8 @@ class OmniPilotApp:
         self._confirm_result = "deny"
         self._confirm_event.set()
         self.popup.hide_confirmation()
+        if self._active_orchestrator is not None:
+            self._active_orchestrator.cancel()
         self.agent.cancel()
         self._running_agent = False
         self._allow_medium_for_task = False

@@ -26,11 +26,13 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
 from omnipilot.config import AppConfig, MCPServerConfig, ProviderConfig, provider_tier_note
+from omnipilot.hotkeys import check_hotkey_availability, split_hotkey
 from omnipilot.providers.base import ChatMessage
 from omnipilot.providers.chatgpt_oauth import ChatGPTOAuthManager
 from omnipilot.providers.detector import ProviderStatus, detect_all_providers
@@ -66,10 +68,12 @@ class SettingsDialog(QDialog):
         main_layout.addWidget(self.tabs)
 
         self._build_providers_tab()
+        self._build_team_tab()
         self._build_hotkeys_tab()
         self._build_voice_tab()
         self._build_safety_tab()
         self._build_mcp_tab()
+        self._build_help_tab()
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
@@ -407,18 +411,175 @@ class SettingsDialog(QDialog):
         if current in models:
             self.p_model.setCurrentText(current)
 
+    # --- Team Roles tab ---
+    def _build_team_tab(self) -> None:
+        tab = QWidget()
+        form = QFormLayout(tab)
+        intro = QLabel(
+            "Split complex tasks across multiple models when Team mode is enabled in the popup.\n"
+            "Example: Planner = Google Gemini (AI Studio) or Claude · Executor = LM Studio / Ollama · Vision = vision-capable model."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color: #CBD5E1; font-size: 12px; margin-bottom: 6px;")
+        form.addRow(intro)
+
+        self.t_enabled = QCheckBox("Enable Team Mode by default")
+        self.t_enabled.setChecked(self._config.team.enabled)
+        self.t_verify = QCheckBox("Have Planner verify final result and summarize")
+        self.t_verify.setChecked(self._config.team.verify_result)
+
+        def _make_role_combo(selected: str) -> QComboBox:
+            cb = QComboBox()
+            cb.addItem("(Use active provider)", "")
+            for name in self._config.providers:
+                cb.addItem(name, name)
+            if selected:
+                idx = cb.findData(selected)
+                if idx >= 0:
+                    cb.setCurrentIndex(idx)
+            return cb
+
+        self.t_planner = _make_role_combo(self._config.team.planner_provider)
+        self.t_executor = _make_role_combo(self._config.team.executor_provider)
+        self.t_vision = _make_role_combo(self._config.team.vision_provider)
+        self.t_max_subtasks = QSpinBox()
+        self.t_max_subtasks.setRange(2, 12)
+        self.t_max_subtasks.setValue(self._config.team.max_subtasks)
+
+        form.addRow("", self.t_enabled)
+        form.addRow("Planner / Coordinator:", self.t_planner)
+        form.addRow("Executor (Fast Worker):", self.t_executor)
+        form.addRow("Vision Specialist:", self.t_vision)
+        form.addRow("Max Subtasks:", self.t_max_subtasks)
+        form.addRow("", self.t_verify)
+        self.tabs.addTab(tab, "Team Roles")
+
     # --- Hotkeys tab ---
     def _build_hotkeys_tab(self) -> None:
         tab = QWidget()
-        form = QFormLayout(tab)
-        self.hk_popup = QLineEdit(self._config.hotkeys.toggle_popup)
-        self.hk_voice = QLineEdit(self._config.hotkeys.toggle_voice)
-        self.hk_shot = QLineEdit(self._config.hotkeys.screenshot_chat)
-        form.addRow("Toggle Popup Chat:", self.hk_popup)
-        form.addRow("Toggle Voice Input:", self.hk_voice)
-        form.addRow("Screenshot + Chat:", self.hk_shot)
-        form.addRow("", QLabel("Examples: Ctrl+Space, Ctrl+Shift+Space, Alt+Space, Ctrl+Shift+K"))
+        layout = QVBoxLayout(tab)
+        intro = QLabel(
+            "Pick modifier + key from the dropdowns (no typing needed). "
+            "Click Check Availability to detect conflicts before saving."
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet("color: #CBD5E1; font-size: 12px;")
+        layout.addWidget(intro)
+
+        form = QFormLayout()
+        mod_options = [
+            "Ctrl",
+            "Ctrl+Shift",
+            "Ctrl+Alt",
+            "Alt",
+            "Alt+Shift",
+            "Win+Ctrl",
+            "Win+Shift",
+            "Win+Alt",
+        ]
+        key_options = (
+            ["Space", "Enter", "Tab", "Escape", "Insert", "Home", "End", "PageUp", "PageDown"]
+            + [chr(c) for c in range(ord("A"), ord("Z") + 1)]
+            + [str(d) for d in range(10)]
+            + [f"F{i}" for i in range(1, 13)]
+            + ["`", "-", "=", ";", "'", ",", ".", "/"]
+        )
+
+        self._initial_hotkeys = {
+            self._config.hotkeys.toggle_popup,
+            self._config.hotkeys.toggle_voice,
+            self._config.hotkeys.screenshot_chat,
+        }
+
+        def _make_picker(spec: str):
+            mods, key = split_hotkey(spec)
+            mod_cb = QComboBox()
+            mod_cb.addItems(mod_options)
+            if mods not in mod_options:
+                mod_cb.addItem(mods)
+            mod_cb.setCurrentText(mods)
+
+            key_cb = QComboBox()
+            key_cb.addItems(key_options)
+            if key not in key_options:
+                key_cb.addItem(key)
+            key_cb.setCurrentText(key)
+
+            status = QLabel("")
+            status.setWordWrap(True)
+            status.setStyleSheet("font-size: 11px; color: #94A3B8;")
+
+            row = QHBoxLayout()
+            row.addWidget(mod_cb)
+            row.addWidget(QLabel("+"))
+            row.addWidget(key_cb)
+            row.addStretch(1)
+
+            wrap = QWidget()
+            wl = QVBoxLayout(wrap)
+            wl.setContentsMargins(0, 0, 0, 0)
+            wl.setSpacing(2)
+            wl.addLayout(row)
+            wl.addWidget(status)
+
+            mod_cb.currentTextChanged.connect(lambda _t: self._check_all_hotkeys())
+            key_cb.currentTextChanged.connect(lambda _t: self._check_all_hotkeys())
+            return wrap, mod_cb, key_cb, status
+
+        popup_wrap, self.hk_popup_mod, self.hk_popup_key, self.hk_popup_status = _make_picker(
+            self._config.hotkeys.toggle_popup
+        )
+        voice_wrap, self.hk_voice_mod, self.hk_voice_key, self.hk_voice_status = _make_picker(
+            self._config.hotkeys.toggle_voice
+        )
+        shot_wrap, self.hk_shot_mod, self.hk_shot_key, self.hk_shot_status = _make_picker(
+            self._config.hotkeys.screenshot_chat
+        )
+
+        form.addRow("Toggle Popup Chat:", popup_wrap)
+        form.addRow("Toggle Voice Input:", voice_wrap)
+        form.addRow("Screenshot + Chat:", shot_wrap)
+        layout.addLayout(form)
+
+        check_btn = QPushButton("Check Availability")
+        check_btn.clicked.connect(self._check_all_hotkeys)
+        layout.addWidget(check_btn, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addStretch(1)
+
+        note = QLabel(
+            "Note: Windows doesn't expose which exact background process owns a global hotkey. "
+            "When a conflict is detected, OmniPilot shows the most likely Windows/app owner."
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #94A3B8; font-size: 11px;")
+        layout.addWidget(note)
+
         self.tabs.addTab(tab, "Hotkeys")
+        self._check_all_hotkeys()
+
+    def _hotkey_value(self, mod_cb: QComboBox, key_cb: QComboBox) -> str:
+        return f"{mod_cb.currentText()}+{key_cb.currentText()}"
+
+    def _check_all_hotkeys(self) -> None:
+        entries = [
+            (self.hk_popup_mod, self.hk_popup_key, self.hk_popup_status),
+            (self.hk_voice_mod, self.hk_voice_key, self.hk_voice_status),
+            (self.hk_shot_mod, self.hk_shot_key, self.hk_shot_status),
+        ]
+        chosen = [self._hotkey_value(m, k).lower() for m, k, _s in entries]
+        for idx, (mod_cb, key_cb, status_lbl) in enumerate(entries):
+            spec = self._hotkey_value(mod_cb, key_cb)
+            if chosen.count(spec.lower()) > 1:
+                status_lbl.setText("⚠ Duplicate — already assigned to another OmniPilot action above.")
+                status_lbl.setStyleSheet("font-size: 11px; color: #FCA5A5;")
+                continue
+            ok, msg = check_hotkey_availability(spec, ignore_specs=self._initial_hotkeys)
+            if ok:
+                status_lbl.setText(f"● {msg}")
+                status_lbl.setStyleSheet("font-size: 11px; color: #34D399;")
+            else:
+                status_lbl.setText(f"⚠ {msg}")
+                status_lbl.setStyleSheet("font-size: 11px; color: #FBBF24;")
 
     # --- Voice tab ---
     def _build_voice_tab(self) -> None:
@@ -509,11 +670,97 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.mcp_edit, 1)
         self.tabs.addTab(tab, "MCP Plugins")
 
+    # --- Help tab ---
+    def _build_help_tab(self) -> None:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setStyleSheet(
+            "background-color: #12141D; border: 1px solid #31374D; "
+            "border-radius: 6px; padding: 10px; color: #E2E8F0;"
+        )
+        browser.setHtml(
+            """
+            <h2 style="color:#A5B4FC;margin-top:0;">OmniPilot Quick Reference</h2>
+            <p>OmniPilot lets local and cloud AIs control Windows apps, files, PowerShell, the browser, and screenshots using hotkeys or voice.</p>
+
+            <h3 style="color:#93C5FD;">Top Header Buttons</h3>
+            <ul>
+              <li><b>Provider Dropdown</b> — Quickly switch between Ollama, LM Studio, ChatGPT (Plus/Pro Sign-In), OpenAI API, Google Gemini, Anthropic Claude, OpenRouter, or a custom server.</li>
+              <li><b>Team (Team ✓)</b> — Multi-model mode. Splits complex tasks across your configured <i>Planner</i>, <i>Executor</i>, and <i>Vision Specialist</i> (set under <b>Team Roles</b>). Leave off for fast single-model commands.</li>
+              <li><b>BG (BG ✓)</b> — Background mode. Tells the AI to prefer tools that don't move your real mouse or steal window focus (PowerShell, files, <code>ui_invoke_element</code>, <code>bg_click</code>, <code>bg_send_text</code>).</li>
+              <li><b>Screen (Screen ✓)</b> — One-shot screenshot capture. Briefly hides OmniPilot, captures the monitor under your cursor, and attaches the image to your <i>next</i> message only (click again to remove).</li>
+              <li><b>Clear</b> — Empties the current conversation's messages (other saved conversations stay untouched).</li>
+              <li><b>Settings</b> — Opens this configuration window (always floats above the popup).</li>
+              <li><b>×</b> — Hides the popup to the system tray (OmniPilot keeps running in the background for hotkeys).</li>
+            </ul>
+
+            <h3 style="color:#93C5FD;">Conversation Bar</h3>
+            <ul>
+              <li><b>Conversation Dropdown</b> — Switch between saved chats. On startup, OmniPilot reloads your last chat so you pick up right where you left off.</li>
+              <li><b>+ New</b> — Starts a fresh conversation while keeping previous chats saved.</li>
+              <li><b>Export</b> — Saves the entire visible chat (including tool outputs, warnings, and errors) to a <code>.txt</code> file and opens it in Notepad.</li>
+              <li><b>Del</b> — Deletes the active conversation permanently.</li>
+            </ul>
+
+            <h3 style="color:#93C5FD;">Prompt &amp; Input Controls</h3>
+            <ul>
+              <li><b>Prompt Box</b> — Type a command or question. Press <b>Enter</b> to send, <b>Shift+Enter</b> for a new line, or <b>Esc</b> to hide the popup.</li>
+              <li><b>Mic / Stop</b> — Starts/stops offline Whisper voice recording. Uses the microphone selected in <b>Settings → Voice</b>.</li>
+              <li><b>Send / Stop</b> — Sends your prompt. While the AI is running, flips to <b>Stop</b> to immediately cancel requests and dismiss pending confirmations.</li>
+              <li><b>Resize Grip (bottom-right corner)</b> — Drag to resize OmniPilot; your preferred size and dragged position are saved automatically.</li>
+            </ul>
+
+            <h3 style="color:#93C5FD;">Safety Confirmation Buttons</h3>
+            <ul>
+              <li><b>Allow Once</b> — Approves just this single action, then returns focus to your target app.</li>
+              <li><b>Allow for This Task</b> — Auto-approves remaining <i>medium-risk</i> actions for the rest of this task (<i>high-risk</i> actions like PowerShell still ask).</li>
+              <li><b>Deny</b> — Blocks this action and tells the AI you declined it.</li>
+            </ul>
+
+            <h3 style="color:#93C5FD;">Settings Tabs</h3>
+            <ul>
+              <li><b>AI Providers</b> — Auto-detects running local servers (<code>●</code> ready, <code>◐</code> installed, <code>○</code> not configured), shows plan/auth stipulations, includes <b>Scan</b>, <b>Refresh</b> (loads models), <b>Test</b> (confirms the model responds), and <b>Sign in with ChatGPT</b> for Plus/Pro/Business plans.</li>
+              <li><b>Team Roles</b> — Assigns which provider acts as Planner, Executor, and Vision Specialist when <b>Team ✓</b> is enabled.</li>
+              <li><b>Hotkeys</b> — Dropdown pickers for <i>Toggle Popup Chat</i>, <i>Toggle Voice Input</i>, and <i>Screenshot + Chat</i>, with conflict checking.</li>
+              <li><b>Voice</b> — Enable/disable Whisper STT, choose your Microphone, model size, device (<code>cpu</code> recommended), VAD filter, and optional Windows SAPI text-to-speech replies.</li>
+              <li><b>Safety</b> — Choose confirmation mode (<code>confirm_risky</code>, <code>always_ask</code>, <code>auto_low_medium</code>, <code>trust_all</code>), Max Agent Steps (20+ recommended for complex tasks), audit log toggle, and blocked shell patterns.</li>
+              <li><b>MCP Plugins</b> — Connect external stdio MCP servers as a JSON array to give OmniPilot extra app tools.</li>
+            </ul>
+
+            <h3 style="color:#93C5FD;">System Tray Menu</h3>
+            <ul>
+              <li><b>Open Chat Popup</b> — Shows and focuses the popup window.</li>
+              <li><b>Toggle Voice Input</b> — Starts/stops Whisper voice recording.</li>
+              <li><b>Screenshot + Ask</b> — Immediately captures the monitor under your cursor and opens the popup ready for your question.</li>
+              <li><b>AI Provider</b> — Quick-switch your active AI backend.</li>
+              <li><b>Settings… / Quit OmniPilot</b> — Open Settings or exit completely.</li>
+            </ul>
+
+            <h3 style="color:#93C5FD;">Quick Troubleshooting Tips</h3>
+            <ul>
+              <li><b>LM Studio stops early:</b> Increase the model's Context Length (16k–32k) in LM Studio and bump <b>Max Agent Steps</b> under <b>Safety</b>.</li>
+              <li><b>ChatGPT Plus / Pro Sign-In:</b> Paid plans only (Plus/Pro/Business); Free accounts don't support third-party plan-usage OAuth.</li>
+              <li><b>Claude &amp; Antigravity:</b> Neither allows consumer OAuth reuse in third-party apps. Use an <code>ANTHROPIC_API_KEY</code> for Claude or a <code>GEMINI_API_KEY</code> from Google AI Studio for Gemini (<code>gemini-3.5-flash-lite</code> / <code>gemini-helium</code> work on free-tier AI Studio keys).</li>
+            </ul>
+            """
+        )
+        layout.addWidget(browser)
+        self.tabs.addTab(tab, "Help")
+
     def _on_save(self) -> None:
         self._stash_provider_fields()
-        self._config.hotkeys.toggle_popup = self.hk_popup.text().strip() or "Ctrl+Space"
-        self._config.hotkeys.toggle_voice = self.hk_voice.text().strip() or "Ctrl+Shift+Space"
-        self._config.hotkeys.screenshot_chat = self.hk_shot.text().strip() or "Ctrl+Shift+S"
+        self._config.team.enabled = self.t_enabled.isChecked()
+        self._config.team.planner_provider = str(self.t_planner.currentData() or "")
+        self._config.team.executor_provider = str(self.t_executor.currentData() or "")
+        self._config.team.vision_provider = str(self.t_vision.currentData() or "")
+        self._config.team.max_subtasks = self.t_max_subtasks.value()
+        self._config.team.verify_result = self.t_verify.isChecked()
+
+        self._config.hotkeys.toggle_popup = self._hotkey_value(self.hk_popup_mod, self.hk_popup_key)
+        self._config.hotkeys.toggle_voice = self._hotkey_value(self.hk_voice_mod, self.hk_voice_key)
+        self._config.hotkeys.screenshot_chat = self._hotkey_value(self.hk_shot_mod, self.hk_shot_key)
 
         self._config.voice.enabled = self.v_enabled.isChecked()
         self._config.voice.input_device = str(self.v_mic.currentData() or "")

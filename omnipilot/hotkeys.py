@@ -84,6 +84,101 @@ def parse_hotkey(spec: str) -> tuple[int, int]:
     return mods, vk
 
 
+# Windows does not provide a public API to identify which third-party process owns an arbitrary
+# RegisterHotKey binding, so we pair live registration probing with common known owners.
+KNOWN_HOTKEY_CONFLICTS: dict[str, str] = {
+    "win+shift+s": "Windows Snipping Tool (Screen capture)",
+    "win+space": "Windows Keyboard Layout / Language Switcher",
+    "win+v": "Windows Clipboard History",
+    "win+d": "Windows Show Desktop",
+    "win+e": "Windows File Explorer",
+    "win+l": "Windows Lock Screen",
+    "win+r": "Windows Run Dialog",
+    "win+tab": "Windows Task View",
+    "ctrl+space": "Windows IME / Input Switcher (or IDE autocomplete)",
+    "alt+space": "Windows Window Menu (or PowerToys Run / Spotlight apps)",
+    "alt+tab": "Windows Task Switcher",
+    "alt+f4": "Windows Close Active Window",
+    "ctrl+shift+esc": "Windows Task Manager",
+    "ctrl+shift+s": "Often used by browsers / editors for Save As or Save All",
+    "ctrl+alt+del": "Windows Security Screen (reserved by OS)",
+    "win+g": "Xbox Game Bar",
+    "alt+z": "NVIDIA GeForce Overlay / AMD Adrenalin",
+}
+
+
+def split_hotkey(spec: str) -> tuple[str, str]:
+    """Split a hotkey string like 'Win+Ctrl+Space' into (modifier_combo, key_token)."""
+    parts = [p.strip() for p in (spec or "").split("+") if p.strip()]
+    if not parts:
+        return "Ctrl", "Space"
+    mod_names = {"ctrl", "control", "alt", "shift", "win", "super", "meta"}
+    mods: list[str] = []
+    key = "Space"
+    for p in parts:
+        if p.lower() in mod_names:
+            norm = {"control": "Ctrl", "super": "Win", "meta": "Win"}.get(p.lower(), p.capitalize())
+            if norm not in mods:
+                mods.append(norm)
+        else:
+            key = "Space" if p.lower() == "space" else (p.upper() if len(p) == 1 else p.capitalize())
+    # Canonical modifier ordering matching our dropdown options.
+    order = {"Win": 0, "Ctrl": 1, "Alt": 2, "Shift": 3}
+    mods.sort(key=lambda m: order.get(m, 9))
+    return ("+".join(mods) if mods else "Ctrl"), key
+
+
+def guess_hotkey_owner(spec: str) -> str:
+    """Return the likely Windows/common app owner for a hotkey combination, if known."""
+    mods, key = split_hotkey(spec)
+    normalized = f"{mods}+{key}".lower()
+    if normalized in KNOWN_HOTKEY_CONFLICTS:
+        return KNOWN_HOTKEY_CONFLICTS[normalized]
+    # Also check alternate modifier orderings from raw input.
+    raw_norm = "+".join(sorted(p.strip().lower() for p in spec.split("+") if p.strip()))
+    for known, owner in KNOWN_HOTKEY_CONFLICTS.items():
+        if "+".join(sorted(known.split("+"))) == raw_norm:
+            return owner
+    return ""
+
+
+def check_hotkey_availability(spec: str, ignore_specs: set[str] | None = None) -> tuple[bool, str]:
+    """Test-register a global hotkey on Windows and report availability + likely conflicting app."""
+    try:
+        mods, vk = parse_hotkey(spec)
+    except ValueError as exc:
+        return False, str(exc)
+
+    norm = "+".join(sorted(p.strip().lower() for p in spec.split("+") if p.strip()))
+    ignored = {
+        "+".join(sorted(p.strip().lower() for p in s.split("+") if p.strip()))
+        for s in (ignore_specs or set())
+    }
+    if norm in ignored:
+        return True, "Currently registered by OmniPilot"
+
+    known = guess_hotkey_owner(spec)
+    if sys.platform != "win32":
+        return True, f"Valid hotkey ({known})" if known else "Valid hotkey"
+
+    user32 = ctypes.windll.user32
+    test_id = 0x7F00
+    ok = bool(user32.RegisterHotKey(None, test_id, mods, vk))
+    if ok:
+        user32.UnregisterHotKey(None, test_id)
+        if known:
+            return True, f"Available globally (note: {known} may also react inside focused apps)"
+        return True, "Available"
+
+    if known:
+        return False, f"In use — likely {known}"
+    return (
+        False,
+        "In use by another app (Windows doesn't expose which exact process owns a global hotkey; "
+        "common culprits: PowerToys, Discord, Steam, NVIDIA/AMD overlay, ShareX, or IME)",
+    )
+
+
 class GlobalHotkeyManager:
     """Registers and listens for global Windows hotkeys on a background thread."""
 
