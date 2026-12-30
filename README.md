@@ -43,13 +43,14 @@ pip install pyinstaller
 
 This generates both:
 - `dist\OmniPilot\OmniPilot.exe` — standalone app bundle
-- `dist\OmniPilot-Setup-0.1.1.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
+- `dist\OmniPilot-Setup-0.1.2.exe` — per-user Windows installer with Start Menu/Desktop shortcuts, optional launch-on-startup, and uninstaller
 
 ## Local AI Setup
 
 - **Ollama**: Install Ollama, pull a tool-capable model (e.g. `ollama pull llama3.2` or `ollama pull qwen2.5-coder`), and select **Ollama** in OmniPilot.
 - **LM Studio**: Start the local server on port `1234`, load a model, select **LM Studio**, and click **Refresh** in Settings.
-- **ChatGPT / OpenAI**: Set `OPENAI_API_KEY` (or enter your key in Settings) and select **OpenAI (ChatGPT)**.
+- **ChatGPT Plus / Pro (no API credits needed)**: Select **ChatGPT (Plus / Pro Sign-In)** in **Settings → AI Providers**, click **Sign in with ChatGPT**, approve **"Use your ChatGPT plan"** in your browser, click **Refresh** to load your plan's models, and click **Save**.
+- **ChatGPT / OpenAI (API Key)**: Set `OPENAI_API_KEY` (or enter your key in Settings) and select **OpenAI (ChatGPT)**.
 
 ## Connecting MCP Servers
 

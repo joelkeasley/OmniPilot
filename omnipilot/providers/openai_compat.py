@@ -123,12 +123,17 @@ class OpenAICompatProvider(LLMProvider):
         tools: list[dict[str, Any]] | None = None,
     ) -> LLMResponse:
         formatted = [_format_message(m, self.config.supports_vision) for m in messages]
+        model_lower = self.config.model.strip().lower()
+        is_reasoning_or_gpt5 = model_lower.startswith(("o1", "o3", "o4", "gpt-5"))
         body: dict[str, Any] = {
             "model": self.config.model,
             "messages": formatted,
-            "temperature": self.config.temperature,
-            "max_tokens": self.config.max_tokens,
         }
+        if is_reasoning_or_gpt5:
+            body["max_completion_tokens"] = self.config.max_tokens
+        else:
+            body["temperature"] = self.config.temperature
+            body["max_tokens"] = self.config.max_tokens
         if tools and self.config.supports_tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"

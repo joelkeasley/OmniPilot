@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from omnipilot.config import AppConfig, MCPServerConfig, ProviderConfig
+from omnipilot.providers.chatgpt_oauth import ChatGPTOAuthManager
 from omnipilot.providers.registry import create_provider
 from omnipilot.ui.theme import DARK_QSS
 from omnipilot.voice.stt import list_input_devices
@@ -35,6 +37,8 @@ from omnipilot.voice.stt import list_input_devices
 class SettingsDialog(QDialog):
     """Configures OmniPilot providers, hotkeys, voice, safety, and MCP plugins."""
 
+    _oauth_finished = Signal(bool, str)
+
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("OmniPilot Settings")
@@ -42,6 +46,8 @@ class SettingsDialog(QDialog):
         self.resize(700, 520)
         self._config = copy.deepcopy(config)
         self._current_provider_key = self._config.active_provider
+        self._oauth = ChatGPTOAuthManager()
+        self._oauth_finished.connect(self._on_oauth_finished)
 
         main_layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -78,7 +84,8 @@ class SettingsDialog(QDialog):
         form_wrap = QWidget()
         form = QFormLayout(form_wrap)
         self.p_kind = QComboBox()
-        self.p_kind.addItems(["openai_compat", "anthropic"])
+        self.p_kind.addItems(["openai_compat", "chatgpt_oauth", "anthropic"])
+        self.p_kind.currentTextChanged.connect(lambda _t: self._update_oauth_visibility())
         self.p_base_url = QLineEdit()
         self.p_model = QComboBox()
         self.p_model.setEditable(True)
@@ -88,9 +95,30 @@ class SettingsDialog(QDialog):
         model_row.addWidget(self.p_model, 1)
         model_row.addWidget(self.refresh_models_btn)
 
+        # ChatGPT Plus/Pro OAuth panel (shown when adapter == chatgpt_oauth)
+        self.oauth_panel = QWidget()
+        oauth_layout = QVBoxLayout(self.oauth_panel)
+        oauth_layout.setContentsMargins(0, 4, 0, 4)
+        oauth_layout.setSpacing(6)
+        self.oauth_status_label = QLabel("Not signed in")
+        self.oauth_status_label.setWordWrap(True)
+        oauth_btn_row = QHBoxLayout()
+        self.oauth_signin_btn = QPushButton("Sign in with ChatGPT")
+        self.oauth_signin_btn.setObjectName("ApproveBtn")
+        self.oauth_signin_btn.clicked.connect(self._start_chatgpt_signin)
+        self.oauth_signout_btn = QPushButton("Sign Out")
+        self.oauth_signout_btn.clicked.connect(self._chatgpt_signout)
+        oauth_btn_row.addWidget(self.oauth_signin_btn)
+        oauth_btn_row.addWidget(self.oauth_signout_btn)
+        oauth_btn_row.addStretch(1)
+        oauth_layout.addWidget(self.oauth_status_label)
+        oauth_layout.addLayout(oauth_btn_row)
+
+        self.p_api_key_label = QLabel("API Key:")
         self.p_api_key = QLineEdit()
         self.p_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.p_api_key.setPlaceholderText("Leave blank to use env var")
+        self.p_api_key_env_label = QLabel("API Key Env:")
         self.p_api_key_env = QLineEdit()
         self.p_api_key_env.setPlaceholderText("e.g. OPENAI_API_KEY")
         self.p_vision = QCheckBox("Supports vision (screenshots)")
@@ -102,14 +130,16 @@ class SettingsDialog(QDialog):
         self.p_active_btn.clicked.connect(self._set_active_provider)
 
         form.addRow("Adapter:", self.p_kind)
+        form.addRow("ChatGPT Plan:", self.oauth_panel)
         form.addRow("Base URL:", self.p_base_url)
         form.addRow("Model:", model_row)
-        form.addRow("API Key:", self.p_api_key)
-        form.addRow("API Key Env:", self.p_api_key_env)
+        form.addRow(self.p_api_key_label, self.p_api_key)
+        form.addRow(self.p_api_key_env_label, self.p_api_key_env)
         form.addRow("Temperature:", self.p_temp)
         form.addRow("", self.p_vision)
         form.addRow("", self.p_tools)
         form.addRow("", self.p_active_btn)
+        self._p_form = form
 
         layout.addWidget(form_wrap, 1)
         self.tabs.addTab(tab, "AI Providers")
@@ -149,6 +179,52 @@ class SettingsDialog(QDialog):
         self.p_vision.setChecked(cfg.supports_vision)
         self.p_tools.setChecked(cfg.supports_tools)
         self.p_temp.setValue(cfg.temperature)
+        self._update_oauth_visibility()
+
+    def _update_oauth_visibility(self) -> None:
+        is_oauth = self.p_kind.currentText() == "chatgpt_oauth"
+        self._p_form.setRowVisible(self.oauth_panel, is_oauth)
+        self._p_form.setRowVisible(self.p_api_key, not is_oauth)
+        self._p_form.setRowVisible(self.p_api_key_env, not is_oauth)
+        if is_oauth:
+            signed_in, status_text = self._oauth.status()
+            color = "#34D399" if signed_in else "#94A3B8"
+            self.oauth_status_label.setText(status_text)
+            self.oauth_status_label.setStyleSheet(f"color: {color}; font-weight: 600;")
+            self.oauth_signout_btn.setEnabled(signed_in)
+
+    def _start_chatgpt_signin(self) -> None:
+        self.oauth_signin_btn.setEnabled(False)
+        self.oauth_status_label.setText("Opening browser — approve 'Use your ChatGPT plan' to connect...")
+        self.oauth_status_label.setStyleSheet("color: #A5B4FC;")
+
+        def _worker() -> None:
+            try:
+                label = self._oauth.sign_in_interactive()
+                self._oauth_finished.emit(True, label)
+            except Exception as exc:
+                self._oauth_finished.emit(False, str(exc))
+
+        threading.Thread(target=_worker, daemon=True, name="omnipilot-oauth").start()
+
+    def _on_oauth_finished(self, ok: bool, message: str) -> None:
+        self.oauth_signin_btn.setEnabled(True)
+        self._update_oauth_visibility()
+        if ok:
+            self._config.active_provider = self._current_provider_key
+            QMessageBox.information(
+                self,
+                "ChatGPT Connected",
+                f"Signed in as {message}!\nClick Refresh to load models from your ChatGPT plan, then click Save.",
+            )
+        else:
+            self.oauth_status_label.setText(f"Sign-in failed: {message}")
+            self.oauth_status_label.setStyleSheet("color: #FCA5A5;")
+            QMessageBox.warning(self, "ChatGPT Sign-In Failed", message)
+
+    def _chatgpt_signout(self) -> None:
+        self._oauth.sign_out()
+        self._update_oauth_visibility()
 
     def _on_provider_selected(self, name: str) -> None:
         if not name:

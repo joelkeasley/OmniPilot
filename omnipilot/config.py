@@ -147,6 +147,11 @@ class AppConfig:
             for name, cfg in providers_raw.items()
             if isinstance(cfg, dict)
         }
+        # Ensure newly added built-in presets (like ChatGPT Plus/Pro Sign-In) appear for existing configs.
+        if providers:
+            for preset_name, preset_cfg in default_providers().items():
+                if preset_name not in providers:
+                    providers[preset_name] = preset_cfg
         hotkeys = HotkeyConfig(**(data.get("hotkeys") or {}))
         voice = VoiceConfig(**(data.get("voice") or {}))
         safety = SafetyConfig(**(data.get("safety") or {}))
@@ -190,6 +195,15 @@ def default_providers() -> dict[str, ProviderConfig]:
             model="local-model",
             api_key="lm-studio",
             supports_vision=False,
+            supports_tools=True,
+        ),
+        "ChatGPT (Plus / Pro Sign-In)": ProviderConfig(
+            name="ChatGPT (Plus / Pro Sign-In)",
+            kind="chatgpt_oauth",
+            base_url="https://api.openai.com/v1",
+            model="gpt-4o",
+            api_key="",
+            supports_vision=True,
             supports_tools=True,
         ),
         "OpenAI (ChatGPT)": ProviderConfig(
