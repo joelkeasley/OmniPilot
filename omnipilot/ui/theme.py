@@ -76,6 +76,23 @@ QPushButton#MicBtn[recording="true"] {
     color: #FFFFFF;
 }
 
+QPushButton#StopVoiceBtn {
+    background-color: rgba(255, 255, 255, 10);
+    border: 1px solid rgba(255, 255, 255, 20);
+    border-radius: 10px;
+    padding: 7px 11px;
+    font-weight: 600;
+    color: #64748B;
+}
+QPushButton#StopVoiceBtn[speaking="true"] {
+    background-color: #DC2626;
+    border-color: #F87171;
+    color: #FFFFFF;
+}
+QPushButton#StopVoiceBtn[speaking="true"]:hover {
+    background-color: #EF4444;
+}
+
 QPushButton#SendBtn {
     background-color: #4F46E5;
     border: 1px solid #6366F1;

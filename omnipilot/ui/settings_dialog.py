@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from omnipilot import __version__
-from omnipilot.config import AppConfig, MCPServerConfig, ProviderConfig, provider_tier_note
+from omnipilot.config import AppConfig, MCPServerConfig, ProviderConfig, VoiceConfig, provider_tier_note
 from omnipilot.hotkeys import check_hotkey_availability, split_hotkey
 from omnipilot.providers.base import ChatMessage
 from omnipilot.providers.chatgpt_oauth import ChatGPTOAuthManager
@@ -41,6 +41,7 @@ from omnipilot.providers.registry import create_provider
 from omnipilot.ui.theme import DARK_QSS
 from omnipilot.updater import check_for_update
 from omnipilot.voice.stt import list_input_devices
+from omnipilot.voice.tts import NEURAL_VOICES, LocalTTS, list_sapi_voices
 
 
 class SettingsDialog(QDialog):
@@ -50,6 +51,8 @@ class SettingsDialog(QDialog):
     _detection_finished = Signal(object, object)  # (statuses_dict, companion_apps_list)
     _model_test_finished = Signal(bool, str, float)  # (ok, detail, elapsed_sec)
     _update_check_finished = Signal(object, str)  # (UpdateInfo | None, status_msg)
+    _tts_preview_state = Signal(bool)
+    _tts_preview_error = Signal(str)
     install_update_requested = Signal(object)  # UpdateInfo
 
     def __init__(self, config: AppConfig, parent: QWidget | None = None) -> None:
@@ -63,10 +66,17 @@ class SettingsDialog(QDialog):
         self._current_provider_key = self._config.active_provider
         self._oauth = ChatGPTOAuthManager()
         self._statuses: dict[str, ProviderStatus] = {}
+        self._preview_tts = LocalTTS(
+            copy.deepcopy(self._config.voice),
+            on_state_change=self._tts_preview_state.emit,
+        )
         self._oauth_finished.connect(self._on_oauth_finished)
         self._detection_finished.connect(self._on_detection_finished)
         self._model_test_finished.connect(self._on_model_test_finished)
         self._update_check_finished.connect(self._on_update_check_finished)
+        self._tts_preview_state.connect(self._on_tts_preview_state)
+        self._tts_preview_error.connect(self._on_tts_preview_error)
+        self.finished.connect(lambda _r: self._preview_tts.stop())
 
         main_layout = QVBoxLayout(self)
         self.tabs = QTabWidget()
@@ -610,11 +620,40 @@ class SettingsDialog(QDialog):
         self.v_vad = QCheckBox("Use aggressive VAD filter (may clip quiet opening words)")
         self.v_vad.setChecked(self._config.voice.vad_filter)
         self.v_lang = QLineEdit(self._config.voice.language)
-        self.v_tts = QCheckBox("Speak AI replies aloud (Windows SAPI)")
+        self.v_tts = QCheckBox("Speak AI replies aloud")
         self.v_tts.setChecked(self._config.voice.tts_enabled)
+        self.v_tts_engine = QComboBox()
+        self.v_tts_engine.addItem("Microsoft Neural (Realistic, Online)", "edge_neural")
+        self.v_tts_engine.addItem("Windows SAPI (Offline)", "sapi")
+        eng_idx = self.v_tts_engine.findData(self._config.voice.tts_engine)
+        if eng_idx >= 0:
+            self.v_tts_engine.setCurrentIndex(eng_idx)
+        self.v_tts_engine.currentIndexChanged.connect(lambda _i: self._populate_tts_voices())
+
+        self.v_tts_voice = QComboBox()
+        self.v_tts_voice.setEditable(True)
+
         self.v_tts_rate = QSpinBox()
         self.v_tts_rate.setRange(100, 320)
         self.v_tts_rate.setValue(self._config.voice.tts_rate)
+
+        self.v_tts_volume = QSpinBox()
+        self.v_tts_volume.setRange(0, 100)
+        self.v_tts_volume.setSuffix("%")
+        self.v_tts_volume.setValue(int(round(self._config.voice.tts_volume * 100)))
+
+        preview_row = QHBoxLayout()
+        self.v_tts_preview_btn = QPushButton("Preview Voice")
+        self.v_tts_preview_btn.clicked.connect(self._preview_tts_voice)
+        preview_row.addWidget(self.v_tts_preview_btn)
+        preview_row.addStretch(1)
+
+        self.v_tts_status = QLabel(
+            "Microsoft Neural voices sound natural with no API key and automatically fall back to Windows SAPI if offline. "
+            "Use the Stop Voice button on the main window (or tray menu) to cut off long replies immediately."
+        )
+        self.v_tts_status.setWordWrap(True)
+        self.v_tts_status.setStyleSheet("font-size: 11px; color: #94A3B8;")
 
         form.addRow("", self.v_enabled)
         form.addRow("Microphone:", self.v_mic)
@@ -623,8 +662,75 @@ class SettingsDialog(QDialog):
         form.addRow("Language:", self.v_lang)
         form.addRow("", self.v_vad)
         form.addRow("", self.v_tts)
+        form.addRow("Voice Engine:", self.v_tts_engine)
+        form.addRow("Voice:", self.v_tts_voice)
         form.addRow("TTS Speed (WPM):", self.v_tts_rate)
+        form.addRow("TTS Volume:", self.v_tts_volume)
+        form.addRow("", preview_row)
+        form.addRow("", self.v_tts_status)
+        self._populate_tts_voices(initial_voice=self._config.voice.tts_voice)
         self.tabs.addTab(tab, "Voice")
+
+    def _populate_tts_voices(self, initial_voice: str = "") -> None:
+        engine = str(self.v_tts_engine.currentData() or "edge_neural")
+        current = initial_voice or self._selected_tts_voice_id()
+        self.v_tts_voice.blockSignals(True)
+        self.v_tts_voice.clear()
+        if engine == "edge_neural":
+            for vid, label in NEURAL_VOICES:
+                self.v_tts_voice.addItem(label, vid)
+        else:
+            sapi_voices = list_sapi_voices()
+            if sapi_voices:
+                for vid, label in sapi_voices:
+                    self.v_tts_voice.addItem(label, vid)
+            else:
+                self.v_tts_voice.addItem("System Default SAPI Voice", "")
+        if current:
+            idx = self.v_tts_voice.findData(current)
+            if idx >= 0:
+                self.v_tts_voice.setCurrentIndex(idx)
+            elif engine == "edge_neural" and not current.startswith("HKEY_"):
+                self.v_tts_voice.setEditText(current)
+        self.v_tts_voice.blockSignals(False)
+
+    def _selected_tts_voice_id(self) -> str:
+        idx = self.v_tts_voice.currentIndex()
+        text = self.v_tts_voice.currentText().strip()
+        if idx >= 0 and text == self.v_tts_voice.itemText(idx).strip():
+            data = self.v_tts_voice.itemData(idx)
+            return str(data) if data is not None else text
+        return text
+
+    def _preview_tts_voice(self) -> None:
+        if self._preview_tts.is_speaking:
+            self._preview_tts.stop()
+            return
+        cfg = VoiceConfig(
+            tts_enabled=True,
+            tts_engine=str(self.v_tts_engine.currentData() or "edge_neural"),
+            tts_voice=self._selected_tts_voice_id() or "en-US-AndrewNeural",
+            tts_rate=self.v_tts_rate.value(),
+            tts_volume=self.v_tts_volume.value() / 100.0,
+        )
+        self._preview_tts.config = cfg
+        self.v_tts_status.setText("Generating preview...")
+        self.v_tts_status.setStyleSheet("font-size: 11px; color: #A5B4FC;")
+        self._preview_tts.speak(
+            "Hi! This is OmniPilot speaking with your selected voice.",
+            preview=True,
+            on_error=self._tts_preview_error.emit,
+        )
+
+    def _on_tts_preview_state(self, speaking: bool) -> None:
+        self.v_tts_preview_btn.setText("Stop Preview" if speaking else "Preview Voice")
+        if not speaking and self.v_tts_status.text() == "Generating preview...":
+            self.v_tts_status.setText("Preview finished.")
+            self.v_tts_status.setStyleSheet("font-size: 11px; color: #94A3B8;")
+
+    def _on_tts_preview_error(self, message: str) -> None:
+        self.v_tts_status.setText(message)
+        self.v_tts_status.setStyleSheet("font-size: 11px; color: #FBBF24;")
 
     # --- Safety tab ---
     def _build_safety_tab(self) -> None:
@@ -734,6 +840,7 @@ class SettingsDialog(QDialog):
             <ul>
               <li><b>Prompt Box</b> — Type a command or question. Press <b>Enter</b> to send, <b>Shift+Enter</b> for a new line, or <b>Esc</b> to hide the popup.</li>
               <li><b>Mic / Stop</b> — Starts/stops offline Whisper voice recording. Uses the microphone selected in <b>Settings → Voice</b>.</li>
+              <li><b>Stop Voice</b> — Always visible next to <b>Mic</b> on the main window. Lights up red while OmniPilot is speaking a reply aloud so you can silence long responses immediately (also available in the system tray menu).</li>
               <li><b>Send / Stop</b> — Sends your prompt. While the AI is running, flips to <b>Stop</b> to immediately cancel requests and dismiss pending confirmations.</li>
               <li><b>Resize Grip (bottom-right corner)</b> — Drag to resize OmniPilot; your preferred size and dragged position are saved automatically.</li>
             </ul>
@@ -750,7 +857,7 @@ class SettingsDialog(QDialog):
               <li><b>AI Providers</b> — Auto-detects running local servers (<code>●</code> ready, <code>◐</code> installed, <code>○</code> not configured), shows plan/auth stipulations, includes <b>Scan</b>, <b>Refresh</b> (loads models), <b>Test</b> (confirms the model responds), and <b>Sign in with ChatGPT</b> for Plus/Pro/Business plans.</li>
               <li><b>Team Roles</b> — Assigns which provider acts as Planner, Executor, and Vision Specialist when <b>Team ✓</b> is enabled.</li>
               <li><b>Hotkeys</b> — Dropdown pickers for <i>Toggle Popup Chat</i>, <i>Toggle Voice Input</i>, and <i>Screenshot + Chat</i>, with conflict checking.</li>
-              <li><b>Voice</b> — Enable/disable Whisper STT, choose your Microphone, model size, device (<code>cpu</code> recommended), VAD filter, and optional Windows SAPI text-to-speech replies.</li>
+              <li><b>Voice</b> — Enable/disable Whisper STT, choose your Microphone, model size, device (<code>cpu</code> recommended), VAD filter, and realistic <b>Microsoft Neural</b> text-to-speech voices (with offline Windows SAPI fallback), speed, volume, and live Preview/Stop controls.</li>
               <li><b>Safety</b> — Choose confirmation mode (<code>confirm_risky</code>, <code>always_ask</code>, <code>auto_low_medium</code>, <code>trust_all</code>), Max Agent Steps (20+ recommended for complex tasks), audit log toggle, and blocked shell patterns.</li>
               <li><b>MCP Plugins</b> — Connect external stdio MCP servers as a JSON array to give OmniPilot extra app tools.</li>
             </ul>
@@ -818,7 +925,10 @@ class SettingsDialog(QDialog):
         self._config.voice.vad_filter = self.v_vad.isChecked()
         self._config.voice.language = self.v_lang.text().strip() or "en"
         self._config.voice.tts_enabled = self.v_tts.isChecked()
+        self._config.voice.tts_engine = str(self.v_tts_engine.currentData() or "edge_neural")
+        self._config.voice.tts_voice = self._selected_tts_voice_id() or "en-US-AndrewNeural"
         self._config.voice.tts_rate = self.v_tts_rate.value()
+        self._config.voice.tts_volume = self.v_tts_volume.value() / 100.0
 
         self._config.safety.mode = self.s_mode.currentText()
         self._config.safety.max_agent_steps = self.s_steps.value()

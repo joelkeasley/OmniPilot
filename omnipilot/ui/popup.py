@@ -46,6 +46,7 @@ class PopupWindow(QWidget):
     background_toggled = Signal(bool)
     team_toggled = Signal(bool)
     mic_toggled = Signal()
+    stop_voice_requested = Signal()
     provider_changed = Signal(str)
     settings_requested = Signal()
     clear_requested = Signal()
@@ -245,6 +246,15 @@ class PopupWindow(QWidget):
         self.prompt_input.submitted.connect(self._on_submit)
         input_row.addWidget(self.prompt_input, 1)
 
+        self.stop_voice_btn = QPushButton("Stop Voice")
+        self.stop_voice_btn.setObjectName("StopVoiceBtn")
+        self.stop_voice_btn.setProperty("speaking", "false")
+        self.stop_voice_btn.setEnabled(False)
+        self.stop_voice_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.stop_voice_btn.setToolTip("Stop voice playback immediately (lights up red while speaking)")
+        self.stop_voice_btn.clicked.connect(self.stop_voice_requested.emit)
+        input_row.addWidget(self.stop_voice_btn)
+
         self.mic_btn = QPushButton("Mic")
         self.mic_btn.setObjectName("MicBtn")
         self.mic_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -354,6 +364,12 @@ class PopupWindow(QWidget):
         self.mic_btn.setText("Stop" if recording else "Mic")
         self.mic_btn.style().unpolish(self.mic_btn)
         self.mic_btn.style().polish(self.mic_btn)
+
+    def set_speaking(self, speaking: bool) -> None:
+        self.stop_voice_btn.setProperty("speaking", "true" if speaking else "false")
+        self.stop_voice_btn.setEnabled(speaking)
+        self.stop_voice_btn.style().unpolish(self.stop_voice_btn)
+        self.stop_voice_btn.style().polish(self.stop_voice_btn)
 
     def set_team_mode(self, enabled: bool) -> None:
         self.team_btn.setChecked(enabled)

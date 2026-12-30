@@ -29,7 +29,7 @@ hiddenimports = [
 ]
 
 # Bundle packages that include native DLLs or runtime data files
-for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "sounddevice", "tokenizers", "uiautomation"):
+for pkg in ("faster_whisper", "ctranslate2", "onnxruntime", "sounddevice", "tokenizers", "uiautomation", "edge_tts"):
     p_datas, p_bins, p_hidden = collect_all(pkg)
     datas += p_datas
     binaries += p_bins

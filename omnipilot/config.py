@@ -74,8 +74,11 @@ class VoiceConfig:
     sample_rate: int = 16000
     max_record_seconds: int = 30
     tts_enabled: bool = False
+    tts_engine: str = "edge_neural"  # "edge_neural" | "sapi"
+    tts_voice: str = "en-US-AndrewNeural"
     tts_rate: int = 185
     tts_volume: float = 0.9
+    tts_max_chars: int = 2000
 
 
 @dataclass

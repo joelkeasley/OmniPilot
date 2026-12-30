@@ -42,6 +42,7 @@ class _Bridge(QObject):
     confirm_request = Signal(int, str, object, str, str)  # (run_id, tool, args, risk, reason)
     status_update = Signal(str)
     voice_transcribed = Signal(bool, str)
+    tts_state_changed = Signal(bool)
     update_check_result = Signal(object, str, bool)  # (UpdateInfo | None, msg, manual)
     update_download_progress = Signal(int, int)
     update_download_done = Signal(bool, str)  # (ok, path_or_error)
@@ -60,9 +61,9 @@ class OmniPilotApp:
         self.mcp = MCPManager(self.registry)
         self.safety = SafetyGuard(self.config.safety)
         self.stt = LocalWhisperSTT(self.config.voice)
-        self.tts = LocalTTS(self.config.voice)
         self.hotkeys = GlobalHotkeyManager()
         self.bridge = _Bridge()
+        self.tts = LocalTTS(self.config.voice, on_state_change=self.bridge.tts_state_changed.emit)
 
         self.agent = self._create_agent()
         self.agent.set_history(self._current_conv.messages)
@@ -196,6 +197,7 @@ class OmniPilotApp:
         self.popup.set_status(f"Resumed: {loaded.title}")
 
     def _on_new_conversation(self) -> None:
+        self.tts.stop()
         if self._running_agent:
             self._on_cancel_requested()
         self._current_conv = self.conversations.create()
@@ -206,6 +208,7 @@ class OmniPilotApp:
         self.popup.set_status("Started new conversation.")
 
     def _on_delete_conversation(self) -> None:
+        self.tts.stop()
         if self._running_agent:
             self._on_cancel_requested()
         old_id = self._current_conv.id
@@ -292,6 +295,7 @@ class OmniPilotApp:
         self.bridge.confirm_request.connect(self._on_confirm_request)
         self.bridge.status_update.connect(self.popup.set_status)
         self.bridge.voice_transcribed.connect(self._on_voice_transcribed)
+        self.bridge.tts_state_changed.connect(self._on_tts_state_changed)
         self.bridge.update_check_result.connect(self._on_update_check_result)
         self.bridge.update_download_progress.connect(self._on_update_download_progress)
         self.bridge.update_download_done.connect(self._on_update_download_done)
@@ -304,6 +308,7 @@ class OmniPilotApp:
         self.popup.background_toggled.connect(self._on_background_toggled)
         self.popup.team_toggled.connect(self._on_team_toggled)
         self.popup.mic_toggled.connect(self._toggle_voice)
+        self.popup.stop_voice_requested.connect(self._stop_voice_playback)
         self.popup.provider_changed.connect(self._switch_provider)
         self.popup.settings_requested.connect(self._open_settings)
         self.popup.clear_requested.connect(self._on_clear_requested)
@@ -319,6 +324,7 @@ class OmniPilotApp:
         # Tray signals
         self.tray.open_popup.connect(self.popup.show_centered)
         self.tray.toggle_voice.connect(self._toggle_voice)
+        self.tray.stop_voice.connect(self._stop_voice_playback)
         self.tray.screenshot_chat.connect(self._screenshot_chat)
         self.tray.provider_selected.connect(self._switch_provider)
         self.tray.check_updates.connect(lambda: self._check_for_updates(manual=True))
@@ -428,6 +434,7 @@ class OmniPilotApp:
         )
 
     def _on_clear_requested(self) -> None:
+        self.tts.stop()
         self._pending_screenshot = None
         self.popup.set_screen_attached(False)
         self.agent.reset()
@@ -483,6 +490,14 @@ class OmniPilotApp:
     def _screenshot_chat(self) -> None:
         self._capture_and_attach_screenshot()
 
+    def _on_tts_state_changed(self, speaking: bool) -> None:
+        self.popup.set_speaking(speaking)
+        self.tray.set_speaking(speaking)
+
+    def _stop_voice_playback(self) -> None:
+        self.tts.stop()
+        self.popup.set_status("Voice playback stopped.")
+
     def _toggle_voice(self) -> None:
         if not self.config.voice.enabled:
             self.popup.show_centered()
@@ -491,6 +506,7 @@ class OmniPilotApp:
 
         self.popup.show_centered()
         if not self.stt.is_recording:
+            self.tts.stop()
             ok, msg = self.stt.start_recording()
             self.popup.set_recording(ok)
             self.popup.set_status(msg if ok else f"Voice error: {msg}")
@@ -529,6 +545,7 @@ class OmniPilotApp:
     def _run_prompt(self, text: str, include_screenshot: bool = False, voice_mode: bool = False) -> None:
         if self._running_agent:
             return
+        self.tts.stop()
         images = []
         shot_meta = ""
         if include_screenshot:
@@ -654,6 +671,7 @@ class OmniPilotApp:
 
     def _on_cancel_requested(self) -> None:
         """Immediately stop the active run, unblock pending confirmations, and abort in-flight LLM HTTP."""
+        self.tts.stop()
         self._run_id += 1
         self._confirm_result = "deny"
         self._confirm_event.set()

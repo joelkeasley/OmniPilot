@@ -28,6 +28,7 @@ def create_tray_icon() -> QIcon:
 class OmniTray(QSystemTrayIcon):
     open_popup = Signal()
     toggle_voice = Signal()
+    stop_voice = Signal()
     screenshot_chat = Signal()
     provider_selected = Signal(str)
     check_updates = Signal()
@@ -38,6 +39,8 @@ class OmniTray(QSystemTrayIcon):
         super().__init__(create_tray_icon())
         self.setToolTip("OmniPilot — Hotkey AI Desktop Controller")
         self._menu = QMenu()
+        self._speaking = False
+        self._act_stop_voice: QAction | None = None
         self._rebuild(providers, active_provider)
         self.setContextMenu(self._menu)
         self.activated.connect(self._on_activated)
@@ -52,6 +55,12 @@ class OmniTray(QSystemTrayIcon):
         act_voice = QAction("Toggle Voice Input", self._menu)
         act_voice.triggered.connect(self.toggle_voice.emit)
         self._menu.addAction(act_voice)
+
+        act_stop_voice = QAction("Stop Voice Playback", self._menu)
+        act_stop_voice.setEnabled(self._speaking)
+        act_stop_voice.triggered.connect(self.stop_voice.emit)
+        self._menu.addAction(act_stop_voice)
+        self._act_stop_voice = act_stop_voice
 
         act_shot = QAction("Screenshot + Ask", self._menu)
         act_shot.triggered.connect(self.screenshot_chat.emit)
@@ -83,6 +92,11 @@ class OmniTray(QSystemTrayIcon):
 
     def update_providers(self, providers: list[str], active_provider: str) -> None:
         self._rebuild(providers, active_provider)
+
+    def set_speaking(self, speaking: bool) -> None:
+        self._speaking = speaking
+        if self._act_stop_voice is not None:
+            self._act_stop_voice.setEnabled(speaking)
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
